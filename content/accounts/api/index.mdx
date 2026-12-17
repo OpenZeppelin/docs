@@ -38,10 +38,19 @@ Modules, extensions and utilities are documented in their own pages:
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/OpenAccount.sol";
+import "@openzeppelin/accounts-contracts/OpenAccount.sol";
 ```
 
 A modular smart account implementation.
+
+<Callout type="warn">
+ERC-1271 signatures are validated by the installed validators against the raw hash and are not
+bound to the account address (no ERC-7739). Signers that control more than one account with the
+same keys should only sign messages that bind the intended account (e.g. EIP-712 messages naming it).
+Otherwise, a message that includes a chain id (e.g. a Permit2 permit) can be replayed on their other
+accounts on the same chain, and one without a chain id on any chain. Controlling several accounts on
+the same chain with the same set of keys is not recommended and is outside this account's security model.
+</Callout>
 
 <div className="bg-secondary p-4 rounded-md mb-6">
 <h3 style={{ marginTop: "0"}}>Functions</h3>
@@ -199,6 +208,12 @@ that are used to execute the account, these can be used to configure the account
 
 Set the `configCalldata` to `bytes("")` to skip the configuration call.
 
+<Callout>
+The `configCalldata` runs once, during deployment, triggered by whoever deploys the account.
+Use `EXECTYPE_DEFAULT` for mandatory bootstrap actions, since failures under `EXECTYPE_TRY`
+are not retried.
+</Callout>
+
 </div>
 </div>
 
@@ -270,7 +285,7 @@ Thrown when the account is initialized without a validator or executor module.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/OpenAccountFactory.sol";
+import "@openzeppelin/accounts-contracts/OpenAccountFactory.sol";
 ```
 
 Implementation contract for the OpenAccount factory.
@@ -507,7 +522,7 @@ function _authorizeUpgrade(address) internal onlyOwner {}
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/OpenAccountFactory.sol";
+import "@openzeppelin/accounts-contracts/OpenAccountFactory.sol";
 ```
 
 A factory contract to create OpenAccount instances on demand.
@@ -583,6 +598,12 @@ Creates and initializes a new OpenAccount instance.
 Deploys a minimal ERC-1967 proxy clone using CREATE2 for deterministic addresses.
 The proxy delegates all calls to the implementation contract and maintains its own storage.
 If an account at the predicted address already exists, returns that address without redeploying.
+
+<Callout>
+The `configCalldata` runs once, at deployment, by whoever calls this function first. Use
+`EXECTYPE_DEFAULT` in `configMode` for mandatory bootstrap actions, since failures under
+`EXECTYPE_TRY` are not retried. See [`OpenAccount.initialize`](#OpenAccount-initialize-uint256---address---bytes---Mode-bytes-).
+</Callout>
 
 </div>
 </div>

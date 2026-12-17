@@ -35,7 +35,7 @@ Libraries and helpers used by the account and its modules.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/utils/CrossChainSignatureChecker.sol";
+import "@openzeppelin/accounts-contracts/utils/CrossChainSignatureChecker.sol";
 ```
 
 Crosschain signature verification helper for ERC-7964 compliant signatures.
@@ -54,63 +54,80 @@ The signature encoding includes metadata that allows contracts to:
 <div className="bg-secondary p-4 rounded-md mb-6">
 <h3 style={{ marginTop: "0"}}>Functions</h3>
 <div className="font-mono">
-- [isValidCrossChainSignatureNow(signer, hash, erc7964Signature, structHash)](#CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-function--bytes32--view-returns--bytes32--)
-- [isValidCrossChainSignatureNowCalldata(signer, hash, erc7964Signature, structHash)](#CrossChainSignatureChecker-isValidCrossChainSignatureNowCalldata-address-bytes32-bytes-function--bytes32--view-returns--bytes32--)
-- [tryParseCrossChainSignature(erc7964Signature)](#CrossChainSignatureChecker-tryParseCrossChainSignature-bytes-)
-- [tryParseCrossChainSignatureCalldata(erc7964Signature)](#CrossChainSignatureChecker-tryParseCrossChainSignatureCalldata-bytes-)
+- [isValidCrossChainSignatureNow(signer, hash, signature, chainFields, structHash)](#CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--)
+- [isValidCrossChainSignatureNowCalldata(signer, hash, signature, chainFields, structHash)](#CrossChainSignatureChecker-isValidCrossChainSignatureNowCalldata-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--)
+- [tryParseCrossChainSignature(signature)](#CrossChainSignatureChecker-tryParseCrossChainSignature-bytes-)
+- [tryParseCrossChainSignatureCalldata(signature)](#CrossChainSignatureChecker-tryParseCrossChainSignatureCalldata-bytes-)
 </div>
 </div>
 
-<a id="CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-function--bytes32--view-returns--bytes32--"></a>
+<a id="CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--"></a>
 
 <div className="border rounded-md mb-4">
 <div className="bg-secondary flex w-full justify-between px-4">
-<p className="font-bold text-sm font-mono">isValidCrossChainSignatureNow(address signer, bytes32 hash, bytes erc7964Signature, function (bytes32) view returns (bytes32) structHash) → bool</p>
+<p className="font-bold text-sm font-mono">isValidCrossChainSignatureNow(address signer, bytes32 hash, bytes signature, bytes1 chainFields, function (bytes32) view returns (bytes32) structHash) → bool</p>
 <div className="flex flex-row items-center gap-2">
 <p className="font-light text-sm">internal</p>
-<a className="peer" data-card href="#CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-function--bytes32--view-returns--bytes32--">#</a>
+<a className="peer" data-card href="#CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--">#</a>
 </div>
 </div>
 <div className="px-4">
 
-Verifies an ERC-7964 crosschain signature for a given `signer`, `hash` and `erc7964Signature`.
-Uses the provided `structHash` function to compute the main struct hash from the array of
-chain-specific struct hashes.
+Checks if an ERC-7964 crosschain `signature` is valid for a given `signer` and `hash`, where `hash` is the
+EIP-712 struct hash of the operation to execute on the current chain.
 
-This function:
+Crosschain signatures are EIP-712 signatures over a message that contains an array with the struct hashes of the
+operations for every chain, and a domain that omits the `chainId`. The `structHash` function computes the struct
+hash of that message from the hash of the array (i.e. `keccak256(abi.encodePacked(structsArray))`), so that
+applications can include other fields such as a nonce or a deadline.
 
-1. Parses the ERC-7964 signature encoding to extract metadata
-2. Verifies that the provided `hash` matches the struct at `structIndex` in the array
-3. Queries the application contract for EIP-712 domain information
-4. Reconstructs the full typed hash using the domain and array of struct hashes
-5. Validates the signature against the reconstructed hash
+`chainFields` is the ERC-5267 bitmap of the EIP-712 domain fields bound in each operation struct (e.g. `0x0c`
+for an `EIP712ChainDomain(uint256 chainId,address verifyingContract)`). It must include the `chainId` bit
+(`0x04`). The domain of the message contains the remaining fields of the `application` domain.
+
+Verification is done as follows:
+
+1. `signature` is parsed with [`CrossChainSignatureChecker.tryParseCrossChainSignature`](#CrossChainSignatureChecker-tryParseCrossChainSignature-bytes-). Verification fails if parsing fails.
+2. `structsArray[structIndex]` must be equal to `hash`. Verification fails otherwise.
+3. The EIP-712 domain is fetched from `application` using `IERC5267-eip712Domain`, and the domain separator is
+   built with the `application` fields that are not in `chainFields`. Verification fails if these fields set any
+   bit beyond the ones defined in ERC-5267.
+4. `crossChainSignature` is verified with `SignatureChecker-isValidSignatureNow` against the EIP-712 typed data
+   hash of the domain separator and `structHash(keccak256(abi.encodePacked(structsArray)))`.
+
+<Callout type="warn">
+The domain separator does not include the `chainId`, so `hash` is what binds the signature to the current
+chain. Following ERC-7964, each operation struct must include the target `chainId` (and the verifying contract
+address, unless the domain includes `verifyingContract`), and `chainFields` must match the domain fields bound
+in it. The domain returned by `application` is covered by the signature, so a different `application` can
+only be used if it returns the same signed domain.
+</Callout>
 
 <Callout>
 Unlike ECDSA signatures, contract signatures are revocable, and the outcome of this function can thus
 change through time. It could return true at block N and false at block N+1 (or the opposite).
 </Callout>
 
-<Callout type="warn">
-Make sure the `structHash` function pointer manages memory correctly. Otherwise,
-this function may behave unexpectedly.
-</Callout>
+Requirements:
+
+* The `application` encoded in `signature` must implement `IERC5267-eip712Domain`.
 
 </div>
 </div>
 
-<a id="CrossChainSignatureChecker-isValidCrossChainSignatureNowCalldata-address-bytes32-bytes-function--bytes32--view-returns--bytes32--"></a>
+<a id="CrossChainSignatureChecker-isValidCrossChainSignatureNowCalldata-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--"></a>
 
 <div className="border rounded-md mb-4">
 <div className="bg-secondary flex w-full justify-between px-4">
-<p className="font-bold text-sm font-mono">isValidCrossChainSignatureNowCalldata(address signer, bytes32 hash, bytes erc7964Signature, function (bytes32) view returns (bytes32) structHash) → bool</p>
+<p className="font-bold text-sm font-mono">isValidCrossChainSignatureNowCalldata(address signer, bytes32 hash, bytes signature, bytes1 chainFields, function (bytes32) view returns (bytes32) structHash) → bool</p>
 <div className="flex flex-row items-center gap-2">
 <p className="font-light text-sm">internal</p>
-<a className="peer" data-card href="#CrossChainSignatureChecker-isValidCrossChainSignatureNowCalldata-address-bytes32-bytes-function--bytes32--view-returns--bytes32--">#</a>
+<a className="peer" data-card href="#CrossChainSignatureChecker-isValidCrossChainSignatureNowCalldata-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--">#</a>
 </div>
 </div>
 <div className="px-4">
 
-Variant of [`CrossChainSignatureChecker.isValidCrossChainSignatureNow`](#CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-function--bytes32--view-returns--bytes32--) that takes the signature in calldata.
+Variant of [`CrossChainSignatureChecker.isValidCrossChainSignatureNow`](#CrossChainSignatureChecker-isValidCrossChainSignatureNow-address-bytes32-bytes-bytes1-function--bytes32--view-returns--bytes32--) that takes a signature in calldata.
 
 </div>
 </div>
@@ -119,7 +136,7 @@ Variant of [`CrossChainSignatureChecker.isValidCrossChainSignatureNow`](#CrossCh
 
 <div className="border rounded-md mb-4">
 <div className="bg-secondary flex w-full justify-between px-4">
-<p className="font-bold text-sm font-mono">tryParseCrossChainSignature(bytes erc7964Signature) → bytes1 fields, uint16 structIndex, address application, bytes32[] structsArray, bytes crossChainSignature</p>
+<p className="font-bold text-sm font-mono">tryParseCrossChainSignature(bytes signature) → bool success, uint16 structIndex, address application, bytes32[] structsArray, bytes crossChainSignature</p>
 <div className="flex flex-row items-center gap-2">
 <p className="font-light text-sm">internal</p>
 <a className="peer" data-card href="#CrossChainSignatureChecker-tryParseCrossChainSignature-bytes-">#</a>
@@ -127,14 +144,24 @@ Variant of [`CrossChainSignatureChecker.isValidCrossChainSignatureNow`](#CrossCh
 </div>
 <div className="px-4">
 
-Parses an ERC-7964 encoded crosschain signature into its components:
+Parses an ERC-7964 crosschain signature, encoded as
+`abi.encode(bytes32 header, bytes32[] structsArray, bytes crossChainSignature)`, where `header` is
+`abi.encodePacked(ERC7964_MAGIC, structIndex, application)`. Returns:
 
-* `success` True if parsing succeeded, false if the signature is malformed or the magic value is incorrect
-* `fields` The EIP-712 domain fields byte from ERC-5267
-* `structIndex` The index of the current chain's operation in the array
-* `application` The address of the contract providing EIP-712 domain info
-* `structsArray` The array of struct hashes for all chains
-* `crossChainSignature` The actual signature bytes
+* `success`: Whether `signature` was parsed successfully.
+* `structIndex`: The index in `structsArray` of the operation for the current chain.
+* `application`: The address of the ERC-5267 contract that provides the EIP-712 domain.
+* `structsArray`: The struct hashes of the operations for every chain.
+* `crossChainSignature`: The signature of the EIP-712 message.
+
+Parsing fails if `signature` is shorter than 160 bytes, doesn't start with [`CrossChainSignatureChecker.ERC7964_MAGIC`](#CrossChainSignatureChecker-ERC7964_MAGIC-bytes10), or if `structsArray`
+doesn't start after the head, `crossChainSignature` doesn't start after the end of `structsArray`, or either is
+not fully contained in `signature`. In that case, `success` is false and all the other return values are empty.
+
+<Callout>
+To avoid copying, `structsArray` and `crossChainSignature` point to the memory of `signature`. Modifying any
+of them also modifies `signature`.
+</Callout>
 
 </div>
 </div>
@@ -143,7 +170,7 @@ Parses an ERC-7964 encoded crosschain signature into its components:
 
 <div className="border rounded-md mb-4">
 <div className="bg-secondary flex w-full justify-between px-4">
-<p className="font-bold text-sm font-mono">tryParseCrossChainSignatureCalldata(bytes erc7964Signature) → bytes1 fields, uint16 structIndex, address application, bytes32[] structsArray, bytes crossChainSignature</p>
+<p className="font-bold text-sm font-mono">tryParseCrossChainSignatureCalldata(bytes signature) → bool success, uint16 structIndex, address application, bytes32[] structsArray, bytes crossChainSignature</p>
 <div className="flex flex-row items-center gap-2">
 <p className="font-light text-sm">internal</p>
 <a className="peer" data-card href="#CrossChainSignatureChecker-tryParseCrossChainSignatureCalldata-bytes-">#</a>
@@ -151,7 +178,7 @@ Parses an ERC-7964 encoded crosschain signature into its components:
 </div>
 <div className="px-4">
 
-Variant of `parseCrossChainSignature` that takes the signature in calldata.
+Variant of [`CrossChainSignatureChecker.tryParseCrossChainSignature`](#CrossChainSignatureChecker-tryParseCrossChainSignature-bytes-) that takes a signature in calldata.
 
 </div>
 </div>
@@ -169,7 +196,7 @@ Variant of `parseCrossChainSignature` that takes the signature in calldata.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/utils/ERC8043Utils.sol";
+import "@openzeppelin/accounts-contracts/utils/ERC8043Utils.sol";
 ```
 
 Utility functions for the [ERC-8043](https://eip.tools/eip/8043) init mode.
@@ -259,7 +286,7 @@ performed inline before any calldata slice is materialized.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/utils/Multisig.sol";
+import "@openzeppelin/accounts-contracts/utils/Multisig.sol";
 ```
 
 Utilities for multisignature operations.
@@ -362,7 +389,7 @@ The `multisignature` format is invalid.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/utils/MultisigCoordinator.sol";
+import "@openzeppelin/accounts-contracts/utils/MultisigCoordinator.sol";
 ```
 
 Utility contract that bridges multisig accounts with Fully Homomorphic Encryption (FHE).
@@ -551,7 +578,7 @@ Internal version of [`MultisigCoordinator.fromExternal`](#MultisigCoordinator-fr
 
 Grants ACL permission over an encrypted `handle` to address `to`.
 
-`msg.sender` must be `account` itself or a registered signer EOA.
+`msg.sender` must be `account` itself or a registered signer address (EOA or contract) calling directly.
 See `allowHandle-address-bytes-bytes-bytes32-address-` for the full authorization
 rules and requirements.
 
@@ -612,7 +639,8 @@ First confirms that the registered multisig module is actually installed as a va
 the account (via `IERC7579ModuleConfig-isModuleInstalled`), then applies the following
 authorization rules:
 
-- If `signer` is empty: `msg.sender` must be `account` itself or a registered signer EOA.
+- If `signer` is empty: `msg.sender` must be `account` itself or a registered signer address
+  (EOA or contract) calling directly. Contract signers must not forward arbitrary calls to this coordinator.
 - If `signer` is exactly 20 bytes: treated as an EOA; must be a registered signer and
   `signature` must be a valid EIP-712 signature over `hash`.
 - If `signer` is more than 20 bytes: treated as an ERC-7913 signer (`verifier || key`);

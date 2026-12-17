@@ -115,7 +115,7 @@ Examples:
   node generate-api-docs.js --repo https://github.com/OpenZeppelin/openzeppelin-contracts.git --api-output content/contracts/5.x/api
 
   # Solidity package in a monorepo, with MDX guides:
-  node generate-api-docs.js --repo https://github.com/OpenZeppelin/openzeppelin-accounts.git --api-output content/accounts/api --source-package packages/contracts --package-name @openzeppelin-accounts/contracts --guides-output content/accounts --guides-mdx docs
+  node generate-api-docs.js --repo https://github.com/OpenZeppelin/openzeppelin-accounts.git --api-output content/accounts/api --source-package packages/contracts --package-name @openzeppelin/accounts-contracts --guides-output content/accounts --guides-mdx docs
 
   # Non-Solidity repo (copies pre-generated MDX):
   node generate-api-docs.js --repo https://github.com/OpenZeppelin/cairo-contracts.git --api-output content/contracts-cairo/3.x/api --pre-generated docs/api
@@ -213,7 +213,7 @@ async function injectTemplates(tempDir, options) {
 	// For other packages (community-contracts, confidential-contracts), the
 	// npm package is published with `contracts/` as the package root, so the
 	// import skips that prefix — strip it via the strip-contracts-prefix helper.
-	// An explicit --package-name is used verbatim (e.g. @openzeppelin-accounts/contracts).
+	// An explicit --package-name is used verbatim (e.g. @openzeppelin/accounts-contracts).
 	const importPrefix = options.packageName ?? `@openzeppelin/${packageName}`;
 	if (packageName !== "contracts") {
 		contract = contract.replace(

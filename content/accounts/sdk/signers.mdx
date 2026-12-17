@@ -34,7 +34,7 @@ The two optional fields carry cross-wrapper metadata:
 Normalizes Viem's signer types into the SDK's `Signer` interface.
 
 ```typescript
-import { toSigner } from '@openzeppelin-accounts/sdk';
+import { toSigner } from '@openzeppelin/accounts-sdk';
 import { privateKeyToAccount } from 'viem/accounts';
 import { toWebAuthnAccount } from 'viem/account-abstraction';
 
@@ -56,7 +56,7 @@ Wraps an inner signer so its output matches the [ERC-7913](/accounts/contracts/e
 `abi.encode(bytes signer, bytes rawSig)`. This is the format `SignatureChecker.isValidSignatureNow` decodes when the signer length differs from 20.
 
 ```typescript
-import { toERC7913Signer } from '@openzeppelin-accounts/sdk';
+import { toERC7913Signer } from '@openzeppelin/accounts-sdk';
 ```
 
 Two config shapes are accepted.
@@ -105,14 +105,14 @@ const raw      = await wrapped.unwrap().signMessage({ message: 'hi' });      // 
 Wraps an inner signer so it produces [ERC-7964](/accounts/contracts/erc7964) cross-chain envelopes.
 
 ```typescript
-import { toCrossChainSigner } from '@openzeppelin-accounts/sdk';
+import { toCrossChainSigner } from '@openzeppelin/accounts-sdk';
 ```
 
 The wrapper takes the full list of chain-specific operations, hashes each one off-chain via viem's `hashStruct`, asks the inner signer to sign a `chainId`-free outer typed data, and packs the result into the canonical envelope:
 
 ```
 abi.encode(
-  bytes32 header,     // ERC7964_MAGIC || fields || structIndex || application
+  bytes32 header,     // ERC7964_MAGIC || structIndex || application
   bytes32[] structsArray,
   bytes crossChainSignature
 )
@@ -215,7 +215,7 @@ The inner signer is asked for the cross-chain signature exactly once — the N e
 A standalone `signCrossChainEnvelopes(inner, config)` is also exported for the case where you don't have (or don't want) a wrapper instance:
 
 ```typescript
-import { signCrossChainEnvelopes } from '@openzeppelin-accounts/sdk';
+import { signCrossChainEnvelopes } from '@openzeppelin/accounts-sdk';
 
 const envelopes = await signCrossChainEnvelopes(toSigner(passkey), {
   application: app,
@@ -226,7 +226,7 @@ const envelopes = await signCrossChainEnvelopes(toSigner(passkey), {
 });
 ```
 
-### Outer domain and the `fields` byte
+### Outer domain
 
 The outer `domain` config accepts `name`, `version`, and optionally `verifyingContract`. `chainId` is intentionally omitted per ERC-7964 — that's what makes the signature crosschain-reusable.
 
@@ -238,18 +238,9 @@ domain: {
 },
 ```
 
-Include `verifyingContract` when the application is deployed deterministically at the same address on every target chain — this binds the outer signature to that address so per-chain operation structs can omit `verifyingContract`.
+The on-chain verifier derives the outer domain as the `application` ERC-5267 fields minus the fields its chain-specific structs bind (`chainFields`), so the `domain` passed here must contain exactly those fields. For a standard `EIP712` application and operations that nest `EIP712ChainDomain(uint256 chainId,address verifyingContract)`, the domain is `{ name, version }`.
 
-The ERC-5267 `fields` byte is derived automatically from the domain shape:
-
-| Domain shape                                 | Auto-computed `fields` |
-| -------------------------------------------- | ---------------------- |
-| `{ name, version }`                          | `0x03` (name + version) |
-| `{ name, version, verifyingContract }`       | `0x0b` (name + version + verifyingContract) |
-
-Callers can pass an explicit `fields` byte, but only bits inside `0x0b` (name / version / verifyingContract) are accepted — the SDK's outer typed data doesn't emit `chainId` (`0x04`, forbidden by ERC-7964) or `salt` (`0x10`), so setting either would make the on-chain domain separator diverge from the SDK's signed digest.
-
-If bit `0x08` is set in the explicit `fields` but `domain.verifyingContract` is omitted, it defaults to `application`. The wrapper still throws when an explicit `fields` disagrees with an explicit `domain.verifyingContract` (bit set vs value missing, or bit unset vs value present).
+Include `verifyingContract` only when the verifier doesn't bind it per chain, typically because the application is deployed deterministically at the same address on every target chain.
 
 <Callout type="info">
   `signMessage` is intentionally unsupported on a cross-chain signer — ERC-7964 is EIP-712-only by spec. Calling it
@@ -265,7 +256,7 @@ abi.encode(bytes[] signers, bytes[] signatures)
 ```
 
 ```typescript
-import { toMultisigner } from '@openzeppelin-accounts/sdk';
+import { toMultisigner } from '@openzeppelin/accounts-sdk';
 ```
 
 Two input shapes are accepted and can be mixed freely in the same call:
@@ -324,7 +315,7 @@ Fields like `signerBytes` propagate through outer wrappers via a spread. `toCros
 `toOpenAccount` and `toERC7579Account` accept `Signer | LocalAccount | WebAuthnAccount`. Passing an SDK `Signer` (from any wrapper) works the same way as passing a raw Viem account:
 
 ```typescript
-import { toOpenAccount, toMultisigner, toERC7913Signer, toSigner } from '@openzeppelin-accounts/sdk';
+import { toOpenAccount, toMultisigner, toERC7913Signer, toSigner } from '@openzeppelin/accounts-sdk';
 
 const signer = toMultisigner([
   { signer: toSigner(alice), signerBytes: alice.address },

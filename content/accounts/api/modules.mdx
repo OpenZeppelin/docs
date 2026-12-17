@@ -79,7 +79,7 @@ ERC-7579 modules that can be installed on any compliant account. Validators auth
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579ECDSA.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579ECDSA.sol";
 ```
 
 Implementation of an `IERC7579Module` that uses an ECDSA signer for signature
@@ -377,7 +377,7 @@ The `account` has already installed the module.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579Multisig.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579Multisig.sol";
 ```
 
 Implementation of an `IERC7579Module` that uses ERC-7913 signers for multisignature
@@ -1032,7 +1032,7 @@ The `account` has already installed the module.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579MultisigConfidential.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579MultisigConfidential.sol";
 ```
 
 Implementation of an `IERC7579Module` that provides confidential multisignature
@@ -1671,7 +1671,7 @@ Requests disclosure of the multisignature validation result for an operation (ha
 <div className="bg-secondary flex w-full justify-between px-4">
 <p className="font-bold text-sm font-mono">_discloseOperation(address relayer, address account, bytes32 hash, bytes decryptionProof)</p>
 <div className="flex flex-row items-center gap-2">
-<p className="font-light text-sm">public</p>
+<p className="font-light text-sm">internal</p>
 <a className="peer" data-card href="#ERC7579MultisigConfidential-_discloseOperation-address-address-bytes32-bytes-">#</a>
 </div>
 </div>
@@ -2042,7 +2042,7 @@ The operation (hash) is not requested for disclosure.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579MultisigWeighted.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579MultisigWeighted.sol";
 ```
 
 Extension of [`ERC7579Multisig`](#ERC7579Multisig) that supports weighted signatures.
@@ -2462,7 +2462,7 @@ Thrown when the arrays lengths don't match.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579MultisigWeightedConfidential.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579MultisigWeightedConfidential.sol";
 ```
 
 Extension of [`ERC7579MultisigConfidential`](#ERC7579MultisigConfidential) that supports weighted signatures.
@@ -2988,7 +2988,7 @@ The `signers` and `weights` arrays have mismatched lengths.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579P256.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579P256.sol";
 ```
 
 Implementation of an `IERC7579Module` that uses an P256 signer for signature
@@ -3296,7 +3296,7 @@ The `account` has already installed the module.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579SessionKeys.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579SessionKeys.sol";
 ```
 
 Abstract base for ERC-7579 session keys.
@@ -3374,6 +3374,7 @@ This module provides session key management through the [`ERC7579SessionKeys._va
 - [ERC7579SessionKeysInvalidInitData()](#ERC7579SessionKeys-ERC7579SessionKeysInvalidInitData--)
 - [ERC7579SessionKeysAlreadyRegisteredKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysAlreadyRegisteredKey-bytes-)
 - [ERC7579SessionKeysNonexistentKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysNonexistentKey-bytes-)
+- [ERC7579SessionKeysInvalidValidity(start, end)](#ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-)
 <details>
 <summary>Nonces</summary>
 
@@ -3558,7 +3559,7 @@ Set `starts[i]` to `0` to activate the key immediately at the current timepoint.
 </Callout>
 
 <Callout>
-Set `ends[i]` to `0` to register a key with no expiry.
+Set `ends[i]` to `0` to register a key with no expiry (stored as `type(uint48).max >> 1`).
 </Callout>
 
 </div>
@@ -3740,13 +3741,15 @@ Requirements:
 
 * All arrays must have equal length. Reverts with [`ERC7579SessionKeys.ERC7579SessionKeysMismatchedInitDataLengths`](#ERC7579SessionKeys-ERC7579SessionKeysMismatchedInitDataLengths--) if not.
 * Each of `keys_` must not be registered. Reverts with [`ERC7579SessionKeys.ERC7579SessionKeysAlreadyRegisteredKey`](#ERC7579SessionKeys-ERC7579SessionKeysAlreadyRegisteredKey-bytes-) if it is.
+* Each resolved range must satisfy `start <= end <= type(uint48).max >> 1`. Reverts with
+  [`ERC7579SessionKeys.ERC7579SessionKeysInvalidValidity`](#ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-) if not.
 
 <Callout>
 Setting `starts[i]` to `0` resolves to the current timepoint.
 </Callout>
 
 <Callout>
-Setting `ends[i]` to `0` stores `type(uint48).max`, meaning no expiry.
+Setting `ends[i]` to `0` stores `type(uint48).max >> 1`, meaning no expiry.
 </Callout>
 
 Emits an [`ERC7579SessionKeys.ERC7579SessionKeysERC7913KeySet`](#ERC7579SessionKeys-ERC7579SessionKeysERC7913KeySet-address-bytes-uint48-uint48-) event for each key.
@@ -4010,6 +4013,23 @@ The provided `key` is not registered.
 </div>
 </div>
 
+<a id="ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-"></a>
+
+<div className="border rounded-md mb-4">
+<div className="bg-secondary flex w-full justify-between px-4">
+<p className="font-bold text-sm font-mono">ERC7579SessionKeysInvalidValidity(uint48 start, uint48 end)</p>
+<div className="flex flex-row items-center gap-2">
+<p className="font-light text-sm">error</p>
+<a className="peer" data-card href="#ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-">#</a>
+</div>
+</div>
+<div className="px-4">
+
+The resolved validity range `[start, end]` is inverted or exceeds 47 bits.
+
+</div>
+</div>
+
 <a id="ERC7579WebAuthn"></a>
 
 <div style={{marginTop: "4em"}} className="w-full flex flex-row items-center justify-between">
@@ -4023,7 +4043,7 @@ The provided `key` is not registered.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/ERC7579WebAuthn.sol";
+import "@openzeppelin/accounts-contracts/modules/ERC7579WebAuthn.sol";
 ```
 
 Implementation of an `IERC7579Module` that uses a WebAuthn credential for signature
@@ -4031,6 +4051,11 @@ validation.
 
 This module provides a base implementation for WebAuthn signature validation that can be
 attached to any function through the [`ERC7579WebAuthn._validateWebAuthn`](#ERC7579WebAuthn-_validateWebAuthn-address-bytes32-bytes-) internal function.
+
+<Callout>
+As in the `WebAuthn` library, `clientDataJSON.origin` and `authenticatorData.rpIdHash` are not
+checked. Register credentials under an RP ID you fully control.
+</Callout>
 
 <div className="bg-secondary p-4 rounded-md mb-6">
 <h3 style={{ marginTop: "0"}}>Functions</h3>
@@ -4118,7 +4143,7 @@ The signature is expected to be an abi-encoded `WebAuthn-WebAuthnAuth` struct.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/executors/ERC7579DelayedExecutor.sol";
+import "@openzeppelin/accounts-contracts/modules/executors/ERC7579DelayedExecutor.sol";
 ```
 
 Extension of [`ERC7579Executor`](#ERC7579Executor) that provides time-delayed execution patterns
@@ -4412,6 +4437,12 @@ Requirements:
 * The module must not be already installed on the account. Reverts with [`ERC7579DelayedExecutor.ERC7579DelayedExecutorAlreadyInstalled`](#ERC7579DelayedExecutor-ERC7579DelayedExecutorAlreadyInstalled--) if not.
 * `initData` must be empty or decode correctly to `(uint32, uint32)`.
 
+<Callout>
+On a first install, the initial delay applies immediately and can later only be lowered over
+`currentDelay - newDelay` (see [`ERC7579DelayedExecutor.setDelay`](#ERC7579DelayedExecutor-setDelay-uint32-)). An expiration of `0` makes every scheduled operation
+expire as soon as it becomes executable, so choose one that leaves enough time to submit the execution.
+</Callout>
+
 </div>
 </div>
 
@@ -4459,6 +4490,12 @@ Can only be called by the account itself.
 <div className="px-4">
 
 Allows an account to update its execution expiration (see [`ERC7579DelayedExecutor.getExpiration`](#ERC7579DelayedExecutor-getExpiration-address-)).
+
+<Callout>
+The expiration is read when an operation is scheduled. An expiration of `0` makes every operation
+expire as soon as it becomes executable, and very small values leave little time to execute it.
+Choose an expiration that leaves enough time to submit the execution.
+</Callout>
 
 </div>
 </div>
@@ -4843,7 +4880,7 @@ The module is not installed on the account.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/executors/ERC7579ERC20Spender.sol";
+import "@openzeppelin/accounts-contracts/modules/executors/ERC7579ERC20Spender.sol";
 ```
 
 Extension of [`ERC7579SessionKeysValidator`](#ERC7579SessionKeysValidator) that provides ERC20 token spending limits
@@ -4876,6 +4913,9 @@ The module should be installed under both module types, in this order:
 Once any `(key, token)` config is written, the module is "installed" and further `onInstall`
 calls revert with [`ERC7579ERC20Spender.ERC7579ERC20SpenderAlreadyInstalled`](#ERC7579ERC20Spender-ERC7579ERC20SpenderAlreadyInstalled--). To change the spending policy, the
 account must uninstall and reinstall (which bumps the installation nonce and resets state).
+
+Install and uninstall both module types together. Uninstalling either one resets the whole
+installation (session keys and spending policies) for both roles.
 </Callout>
 
 <Callout type="warn">
@@ -5034,6 +5074,7 @@ Set `renewPeriod == type(uint48).max` to effectively disable the renewal period.
 - [ERC7579SessionKeysInvalidInitData()](#ERC7579SessionKeys-ERC7579SessionKeysInvalidInitData--)
 - [ERC7579SessionKeysAlreadyRegisteredKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysAlreadyRegisteredKey-bytes-)
 - [ERC7579SessionKeysNonexistentKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysNonexistentKey-bytes-)
+- [ERC7579SessionKeysInvalidValidity(start, end)](#ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-)
 
 </details>
 <details>
@@ -5968,7 +6009,7 @@ The ERC20 `transfer` call on `token` returned `false`.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/executors/ERC7579Executor.sol";
+import "@openzeppelin/accounts-contracts/modules/executors/ERC7579Executor.sol";
 ```
 
 Abstract executor module for ERC-7579 accounts.
@@ -6105,7 +6146,7 @@ Emitted when an operation is executed.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/executors/ERC7579NativeSpender.sol";
+import "@openzeppelin/accounts-contracts/modules/executors/ERC7579NativeSpender.sol";
 ```
 
 Extension of [`ERC7579SessionKeysValidator`](#ERC7579SessionKeysValidator) that provides native token (ETH) spending
@@ -6140,6 +6181,9 @@ The module should be installed under both module types, in this order:
    other key can be reconfigured under the current installation. To change the spending policy,
    the account must uninstall and reinstall the module (which bumps the installation nonce and
    resets state).
+
+Install and uninstall both module types together. Uninstalling either one resets the whole
+installation (session keys and spending policies) for both roles.
 </Callout>
 
 <Callout type="warn">
@@ -6289,6 +6333,7 @@ Set [`ERC7579ERC20Spender.renewPeriod`](#ERC7579ERC20Spender-renewPeriod-address
 - [ERC7579SessionKeysInvalidInitData()](#ERC7579SessionKeys-ERC7579SessionKeysInvalidInitData--)
 - [ERC7579SessionKeysAlreadyRegisteredKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysAlreadyRegisteredKey-bytes-)
 - [ERC7579SessionKeysNonexistentKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysNonexistentKey-bytes-)
+- [ERC7579SessionKeysInvalidValidity(start, end)](#ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-)
 
 </details>
 <details>
@@ -6538,6 +6583,11 @@ Requirements:
   [`ERC7579NativeSpender.ERC7579NativeInsufficientAvailable`](#ERC7579NativeSpender-ERC7579NativeInsufficientAvailable-address-bytes-uint256-) otherwise.
 * Those from [`ERC7579ERC20Spender._periodAt`](#ERC7579ERC20Spender-_periodAt-address-uint256-bytes32-address-uint48-) for the current timepoint.
 
+<Callout>
+The limit bounds the total value spent per period, not the number of calls. A zero `amount`
+is allowed and executes an empty call to `to`.
+</Callout>
+
 </div>
 </div>
 
@@ -6564,6 +6614,11 @@ Requirements:
 * The caller is authorized via one of the two paths described in [`ERC7579ERC20Spender.transferFrom`](#ERC7579ERC20Spender-transferFrom-address-bytes-address-address-uint256-).
 * The sum of `amounts` must not exceed the available limit.
 * Those from [`ERC7579ERC20Spender._periodAt`](#ERC7579ERC20Spender-_periodAt-address-uint256-bytes32-address-uint48-) for the current timepoint.
+
+<Callout>
+As in [`ERC7579ERC20Spender.transferFrom`](#ERC7579ERC20Spender-transferFrom-address-bytes-address-address-uint256-), the limit bounds the total value per period, not the number of calls.
+Zero-value entries are allowed and execute an empty call to their `tos[i]`.
+</Callout>
 
 </div>
 </div>
@@ -7231,7 +7286,7 @@ The `start` time is invalid (cannot reuse a past start time).
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/executors/ERC7579SocialRecoveryExecutor.sol";
+import "@openzeppelin/accounts-contracts/modules/executors/ERC7579SocialRecoveryExecutor.sol";
 ```
 
 Social recovery executor module for ERC-7579 accounts.
@@ -7253,6 +7308,12 @@ See [`ERC7579DelayedExecutor`](#ERC7579DelayedExecutor) and [`ERC7579MultisigWei
 <Callout>
 This module does not restrict execution by default once the social recovery operation
 is ready. Anyone can call [`ERC7579SocialRecoveryExecutor.executeRecovery`](#ERC7579SocialRecoveryExecutor-executeRecovery-address-bytes32-bytes32-bytes-) once the delay period has elapsed.
+</Callout>
+
+<Callout type="warn">
+Recovery signatures are EIP-712 typed data under the account's own ERC-5267 domain, and the
+typed struct does not include the account. They are bound to the account only through that
+domain, so accounts must report a domain unique to themselves (e.g. `verifyingContract` set to the account).
 </Callout>
 
 <div className="bg-secondary p-4 rounded-md mb-6">
@@ -7575,6 +7636,11 @@ Requirements:
 * See [`ERC7579DelayedExecutor._schedule`](#ERC7579DelayedExecutor-_schedule-address-bytes32-bytes32-bytes-) for scheduling requirements.
 * The `account` must implement `IERC5267`.
 
+<Callout>
+Under `EXECTYPE_TRY`, a failed or under-gassed inner call during [`ERC7579SocialRecoveryExecutor.executeRecovery`](#ERC7579SocialRecoveryExecutor-executeRecovery-address-bytes32-bytes32-bytes-) still
+consumes the operation. Recoveries should be signed with `EXECTYPE_DEFAULT` in `mode`.
+</Callout>
+
 </div>
 </div>
 
@@ -7598,6 +7664,11 @@ period has elapsed). The operation must be in the `Ready` state to be executed.
 Requirements:
 
 * See [`ERC7579DelayedExecutor._execute`](#ERC7579DelayedExecutor-_execute-address-bytes32-bytes32-bytes-) for execution requirements.
+
+<Callout>
+Under `EXECTYPE_TRY`, a failed or under-gassed inner call does not revert, and the operation
+is still marked as executed. Recoveries should be signed with `EXECTYPE_DEFAULT` in `mode`.
+</Callout>
 
 </div>
 </div>
@@ -7730,7 +7801,7 @@ The caller is not authorized to cancel the operation.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579ECDSAValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579ECDSAValidator.sol";
 ```
 
 Implementation of an [`ERC7579ECDSA`](#ERC7579ECDSA) as an [`ERC7579Validator`](#ERC7579Validator).
@@ -7832,7 +7903,7 @@ See [`ERC7579ECDSA._validateECDSA`](#ERC7579ECDSA-_validateECDSA-address-bytes32
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579MultisigConfidentialValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579MultisigConfidentialValidator.sol";
 ```
 
 Implementation of [`ERC7579Validator`](#ERC7579Validator) that uses [`ERC7579MultisigConfidential`](#ERC7579MultisigConfidential)
@@ -7992,7 +8063,7 @@ or set the disclosed flag when the proof is valid; disclosure is implicit in exe
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579MultisigValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579MultisigValidator.sol";
 ```
 
 Implementation of [`ERC7579Validator`](#ERC7579Validator) that uses [`ERC7579Multisig`](#ERC7579Multisig) for multisignature validation.
@@ -8104,7 +8175,7 @@ signatures of the operation `hash`.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579MultisigWeightedConfidentialValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579MultisigWeightedConfidentialValidator.sol";
 ```
 
 Extension of [`ERC7579MultisigConfidentialValidator`](#ERC7579MultisigConfidentialValidator) that uses [`ERC7579MultisigWeightedConfidential`](#ERC7579MultisigWeightedConfidential)
@@ -8384,7 +8455,7 @@ Returns 0 if the signer is not authorized, otherwise returns 1 plus the signer's
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579MultisigWeightedValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579MultisigWeightedValidator.sol";
 ```
 
 Extension of [`ERC7579MultisigValidator`](#ERC7579MultisigValidator) that uses [`ERC7579MultisigWeighted`](#ERC7579MultisigWeighted) for multisignature validation
@@ -8650,7 +8721,7 @@ assumes each signer has a weight of 1, which is incompatible with this weighted 
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579P256Validator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579P256Validator.sol";
 ```
 
 Implementation of an [`ERC7579P256`](#ERC7579P256) as an [`ERC7579Validator`](#ERC7579Validator).
@@ -8752,7 +8823,7 @@ See [`ERC7579P256._validateP256`](#ERC7579P256-_validateP256-address-bytes32-byt
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579SessionKeysValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579SessionKeysValidator.sol";
 ```
 
 Implementation of [`ERC7579SessionKeys`](#ERC7579SessionKeys) as an [`ERC7579Validator`](#ERC7579Validator).
@@ -8765,6 +8836,18 @@ session key is only authorized to validate operations within its `from` to `unti
 By default, any registered key within its validity range can validate any user
 operation and sign any ERC-1271 message on behalf of the account. Derived contracts
 should restrict the scope of what a session key is authorized to do.
+</Callout>
+
+<Callout>
+All session keys of an account share the account's ERC-4337 nonce streams, so one key can
+use a nonce that invalidates another key's pending user operations. Derived contracts that
+need per-key isolation can override [`ERC7579ERC20Spender._validateUserOp`](#ERC7579ERC20Spender-_validateUserOp-struct-PackedUserOperation-bytes32-) to require a nonce key bound to the session key.
+</Callout>
+
+<Callout>
+Accounts supporting ERC-8043 init mode authorize the `installationSignature` through ERC-1271
+(see [`AccountERC8043Upgradeable._validateUserOp`](/accounts/api/extensions#AccountERC8043Upgradeable-_validateUserOp-struct-PackedUserOperation-bytes32-bytes-)). Derived contracts that restrict the user
+operation scope of a key should restrict [`ERC7579ERC20Spender.isValidSignatureWithSender`](#ERC7579ERC20Spender-isValidSignatureWithSender-address-bytes32-bytes-) as well.
 </Callout>
 
 Example usage:
@@ -8852,6 +8935,7 @@ account.installModule(MODULE_TYPE_VALIDATOR, validatorAddress, initData);
 - [ERC7579SessionKeysInvalidInitData()](#ERC7579SessionKeys-ERC7579SessionKeysInvalidInitData--)
 - [ERC7579SessionKeysAlreadyRegisteredKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysAlreadyRegisteredKey-bytes-)
 - [ERC7579SessionKeysNonexistentKey(key)](#ERC7579SessionKeys-ERC7579SessionKeysNonexistentKey-bytes-)
+- [ERC7579SessionKeysInvalidValidity(start, end)](#ERC7579SessionKeys-ERC7579SessionKeysInvalidValidity-uint48-uint48-)
 
 </details>
 <details>
@@ -8903,6 +8987,11 @@ requiring an explicit timestamp check in the validator.
 See [`ERC7579SessionKeys._tryDecodeSignature`](#ERC7579SessionKeys-_tryDecodeSignature-bytes-) for the signature encoding details.
 
 <Callout>
+The key's `from` is inclusive while the ERC-4337 `validAfter` is exclusive, so `from - 1` is
+packed as `validAfter`. The key is usable by the EntryPoint at `from` itself.
+</Callout>
+
+<Callout>
 Returns `ERC4337Utils.SIG_VALIDATION_FAILED` immediately if [`ERC7579SessionKeys.CLOCK_MODE`](#ERC7579SessionKeys-CLOCK_MODE--) returns a mode
 other than timestamp or blocknumber from the same chain (default), as the EntryPoint does not support
 other validity range formats.
@@ -8941,7 +9030,7 @@ See [`ERC7579SessionKeys._validateSessionKey`](#ERC7579SessionKeys-_validateSess
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579Validator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579Validator.sol";
 ```
 
 Abstract validator module for ERC-7579 accounts.
@@ -9111,7 +9200,7 @@ handle cryptographic verification to prevent unauthorized access.
 </div>
 
 ```solidity
-import "@openzeppelin-accounts/contracts/modules/validators/ERC7579WebAuthnValidator.sol";
+import "@openzeppelin/accounts-contracts/modules/validators/ERC7579WebAuthnValidator.sol";
 ```
 
 Implementation of an [`ERC7579WebAuthn`](#ERC7579WebAuthn) as an [`ERC7579P256Validator`](#ERC7579P256Validator).
@@ -9119,6 +9208,8 @@ Implementation of an [`ERC7579WebAuthn`](#ERC7579WebAuthn) as an [`ERC7579P256Va
 This module provides WebAuthn signature validation for ERC-7579 accounts. Each account
 can have a single authorized WebAuthn credential (P256 public key) that can approve
 operations through WebAuthn authentication assertions.
+
+The origin and RP ID of the assertion are not checked. See [`ERC7579WebAuthn`](#ERC7579WebAuthn).
 
 Example usage:
 
