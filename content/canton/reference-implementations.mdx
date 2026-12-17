@@ -2,48 +2,35 @@
 title: Reference Implementations
 ---
 
-Reference Implementations (RIs) are target architectures for complete Canton applications. Each RI describes the parties, contracts, authority, privacy, and settlement flows of one application, and names the OpenZeppelin packages that it uses.
-
-<Callout type="info">
-  The four RIs are design documents in
-  [`OpenZeppelin/canton-specs`](https://github.com/OpenZeppelin/canton-specs/tree/main/docs/reference-architectures).
-  The designs are still in review, and no RI has published application code
-  yet. This page will add code walkthroughs when implementations are available.
-</Callout>
+[OpenZeppelin/canton-specs](https://github.com/OpenZeppelin/canton-specs/tree/main/docs/reference-architectures) contains four Canton reference architectures. You can [run the DEX locally](/canton/dex/run-locally) with synthetic assets.
 
 ## Privacy-Preserving DEX
 
-An operator-run, non-custodial spot exchange built as a constant-product AMM (`x·y = k`), with one liquidity pool for each instrument pair. Each trade is an atomic delivery-versus-payment swap: two committed CIP-0112 allocations settle together or not at all, within limits that the trader signs. The ledger enforces the swap math. A decentralized venue validation party, hosted on several participant nodes, holds the authority to execute swaps, and the operator acts for it under a revocable delegation.
+The [Privacy-Preserving DEX](/canton/dex) is a complete reference implementation of a permissioned spot exchange. A constant-product automated market maker prices swaps from the pool reserves. The operator submits settlements under a revocable delegation and never takes custody of trader funds. The pool checks the trader's signed limits and settles both sides of each swap in one transaction.
 
-The DEX settles through the Token Standard V2 interfaces, so it works with any conforming token registry.
-
-The design document still references the retired Access Control package. The library now provides [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) instead.
-
-**Design document:** [Privacy-Preserving DEX](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/dex.md)
+The [DEX contracts](https://github.com/OpenZeppelin/canton-dex/tree/main/app/contracts) use the Token Standard V2 interfaces. LocalNet and the contract tests use the OpenZeppelin [CIP-0112 token registry](/canton/library/token). See the [DEX architecture](/canton/dex/architecture) for registry requirements and the [reference design](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/dex.md) for the trust model.
 
 ## Institutional Lending Protocol
 
-A vault-based lending venue: fixed-rate, open-term, overcollateralized, and permissioned. Each position is an isolated collateralized debt position that accrues simple interest. For each market, a funder fills a treasury with debt tokens; borrows draw from it, and repayments flow back. Borrowers need a KYC claim from a trusted issuer, and each operation can also require a compliance attestation. The operator liquidates a position under the liquidation ratio and takes a `liquidationBonus` in collateral.
+The [lending venue](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/lending.md) opens a market for each funder and instrument pair. The funder supplies debt tokens to a treasury. Borrowers draw from the treasury and repay it through Token Standard V2. They need a know-your-customer (KYC) claim from a trusted issuer. Each position requires excess collateral and accrues simple interest at a fixed rate. It has no maturity date.
 
-Assets move through the Token Standard V2 interfaces, directly inside the position choices. Each market uses [Pausable](/canton/library/pausable) as its emergency stop.
-
-**Design document:** [Institutional Lending Protocol](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/lending.md)
+The operator can liquidate a position when its collateral ratio falls below the liquidation threshold. The funder receives the collateral bonus when liquidation restores the required ratio. Each market uses [Pausable](/canton/library/pausable) to stop borrowing and liquidation.
 
 ## Cross-Chain Stablecoin Payments
 
-The Canton side of a two-way stablecoin bridge. Inbound, an attested lock on an external chain mints a wrapped instrument on Canton. Outbound, a burn on Canton releases the backing asset on the external chain. Each inbound credit passes a single-use compliance attestation from an attester quorum and lands as a private CIP-0112 transfer instruction that the recipient accepts. The bridge mints and burns under rights that the instrument's token registry grants to it.
+In the [stablecoin bridge](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/cross-chain-stablecoin.md), a quorum of attesters confirms an external lock and the recipient's KYC status. The bridge mints wrapped tokens on Canton. The recipient accepts a private CIP-0112 transfer instruction. In the other direction, the bridge burns wrapped tokens on Canton. The external escrow releases the backing assets in a separate transaction. The external chain records the payment publicly.
 
-The hop between chains is not atomic, and privacy applies only on Canton. The design uses the [Token](/canton/library/token) package as the example registry, [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) for role grants, and [Pausable](/canton/library/pausable) for pause state. A Daml prototype of the bridge is in [`experiments/cross-chain-bridge`](https://github.com/OpenZeppelin/canton-specs/tree/main/experiments/cross-chain-bridge).
-
-**Design document:** [Cross-Chain Stablecoin Payment Orchestration](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/cross-chain-stablecoin.md)
+The [Daml prototype](https://github.com/OpenZeppelin/canton-specs/tree/main/experiments/cross-chain-bridge) uses the [token registry](/canton/library/token), [Scoped Authorization Grant](/canton/library/scoped-authorization-grant), and [Pausable](/canton/library/pausable).
 
 ## Confidential Auction
 
-A sealed-bid, uniform-price auction that distributes a fixed quantity of a fungible token in one round. The issuer's supply and each bidder's maximum payment are locked in advance as committed Token Standard V2 allocations. Bidders do not see each other's bids. The operator admits bids in batches, and the contracts guarantee that no accepted bid is dropped. An auction validation party, hosted by the operator and independent validation organizations, holds the authority of the auction contracts. One atomic transaction validates the clearing result and settles the payment and delivery of every winner.
+The [confidential auction](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/confidential-auction.md) sells a fixed supply of tokens in one sealed-bid round at a uniform price. The seller reserves the supply. Each bidder reserves the maximum payment through a committed allocation. The seller, operator, and validation hosts can see the bids. Each bidder sees only their own bids.
 
-**Design document:** [Confidential Auction](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/confidential-auction.md)
+The operator accepts bids in batches. A separate auction validation party acts as the sole settlement executor. One transaction checks the result against every accepted bid, settles payments and deliveries, and returns unused funds.
 
 ## Related
 
-- [Library](/canton/library)
 - [Get Started](/canton/get-started)
+- [Library](/canton/library)
+- [Timelock](/canton/library/timelock)
+- [Async Vault](/canton/library/vault)
