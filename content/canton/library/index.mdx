@@ -4,58 +4,48 @@ title: Library
 
 ## Packages
 
-| Component | Package | Public modules | Status |
-| --- | --- | --- | --- |
-| [Token (CIP-0112)](/canton/library/token) | `openzeppelin-token-cip112-types-v1` | `OpenZeppelin.Token.Cip112.TypesV1` | Released `1.0.0`, audited |
-| | `openzeppelin-token-cip112-utils` | `OpenZeppelin.Token.Cip112.Utils.*` | Released `1.0.0`, audited |
-| | `openzeppelin-token-cip112-v1` | `OpenZeppelin.Token.Cip112.V1.*` | Released `1.0.0`, audited |
-| [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) | `openzeppelin-scoped-authorization-grant-v1` | `OpenZeppelin.ScopedAuthorizationGrantV1` | Not released |
-| [Pausable](/canton/library/pausable) | `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` | Not released |
-| | `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` | Not released |
-| [Timelock](/canton/library/timelock) | `openzeppelin-api-timelock-v1` | `OpenZeppelin.Api.TimelockV1` | Not released |
-| | `openzeppelin-timelock-utils` | `OpenZeppelin.Timelock.Utils` | Not released |
-| [Async Vault](/canton/library/vault) | `openzeppelin-api-async-vault-v1` | `OpenZeppelin.Api.AsyncVaultV1` | Not released |
-| | `openzeppelin-async-vault-types-v1` | `OpenZeppelin.AsyncVault.TypesV1` | Not released |
-| | `openzeppelin-async-vault-utils` | `OpenZeppelin.AsyncVault.Utils.*` | Not released |
-| | `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` | Not released |
-| | `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` | Not released |
+Each package has one DAR. The [audit](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the Daml sources of the three token packages at release `1.0.0`. The other ten packages have no release. [Get the DARs or build from source](/canton/get-started).
 
-[Get the released DARs or build from source](/canton/get-started).
+| Component | Package | Public modules |
+| --- | --- | --- |
+| [Token (CIP-0112)](/canton/library/token) | `openzeppelin-token-cip112-types-v1` | `OpenZeppelin.Token.Cip112.TypesV1` |
+| | `openzeppelin-token-cip112-utils` | `OpenZeppelin.Token.Cip112.Utils.*` |
+| | `openzeppelin-token-cip112-v1` | `OpenZeppelin.Token.Cip112.V1.*` |
+| [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) | `openzeppelin-scoped-authorization-grant-v1` | `OpenZeppelin.ScopedAuthorizationGrantV1` |
+| [Pausable](/canton/library/pausable) | `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` |
+| | `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` |
+| [Timelock](/canton/library/timelock) | `openzeppelin-api-timelock-v1` | `OpenZeppelin.Api.TimelockV1` |
+| | `openzeppelin-timelock-utils` | `OpenZeppelin.Timelock.Utils` |
+| [Async Vault](/canton/library/vault) | `openzeppelin-api-async-vault-v1` | `OpenZeppelin.Api.AsyncVaultV1` |
+| | `openzeppelin-async-vault-types-v1` | `OpenZeppelin.AsyncVault.TypesV1` |
+| | `openzeppelin-async-vault-utils` | `OpenZeppelin.AsyncVault.Utils.*` |
+| | `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` |
+| | `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` |
 
 ## Package Roles
 
-| Role | Name | Contents | Upgrade rule |
-| --- | --- | --- | --- |
-| API | `openzeppelin-api-<component>-vN` | Interfaces, their views, and API types. Modules under `OpenZeppelin.Api`. | Frozen. Daml interfaces and exceptions cannot take a Smart Contract Upgrade (SCU). |
-| Types | `openzeppelin-<component>-types-vN` | The records that templates store. | SCU. A later version only appends `Optional` fields. |
-| Utils | `openzeppelin-<component>-utils` | Choice bodies and checks as functions. No templates, interfaces, exceptions, or serializable types. [Customize `HoldingOps` and `VaultPolicy`](/canton/library/hooks). | SCU ignores the package. A consumer can move to any later version, use a fork, or drop it. |
-| Templates | `openzeppelin-<component>-vN` | Ready-to-use templates that store the types and call the utils. | SCU. |
+- **API** packages define frozen interfaces, views, and API types. Smart Contract Upgrade (SCU) cannot change interfaces or exceptions.
+- **Types** packages define stored records. Storing a record binds your template to that package. Upgrades only append `Optional` fields.
+- **Utils** packages supply choice bodies and checks. They define no templates, interfaces, exceptions, or serializable types. SCU ignores these packages. You can replace or drop them.
+- **Templates** implement choices and support SCU. Use the supplied templates or [customize `HoldingOps` and `VaultPolicy`](/canton/library/hooks) in your own templates.
 
-Keep checks in utils functions: an interface choice body calls a method of your template, and the method calls the utils function. To adopt a fix, rebuild your package against the new utils DAR and upgrade your package through SCU. SCU cannot change a frozen interface choice body.
+Call the utils checks from your template methods. The interface alone cannot enforce them. To apply a fix, rebuild with the updated utils DAR and upgrade your package through SCU.
 
 ## Versioning
 
-- The `-vN` suffix counts breaking changes of the package. A breaking change creates a sibling `-v2` package with `V2` modules, so both generations can be active while consumers migrate.
-- The package `version` is semver. An SCU-compatible release keeps the package name and increments the version.
-- A utils package has no `-vN` suffix. It shows a breaking change with a new semver major version.
-- For a standard, the standard is part of the name: `openzeppelin-token-cip112-v1`. The `-v1` counts this package's breaking changes, not the standard's generation.
+Compatible upgrades keep the name and increment the semantic version. Breaking changes to API, types, or template packages create a sibling package with a new suffix, such as `-v2` with `V2` modules. The suffix tracks the package generation independently of the standard. Utils packages omit the suffix and increment the major version for breaking changes.
 
 ## Dependency Rules
 
-- An implementation package does not depend on another component's implementation package. The exception is `openzeppelin-async-vault-permits-v1`, which depends on `openzeppelin-scoped-authorization-grant-v1`.
 - API packages depend only on other API packages.
-- Production DARs do not depend on `daml-script`. Tests are in separate packages under `test/` and are never released.
-- `.Internal` modules are implementation details. The ledger does not enforce this boundary.
+- Compose components through interfaces or in your application. Only `openzeppelin-async-vault-permits-v1` depends on another component's implementation, `openzeppelin-scoped-authorization-grant-v1`.
+- Keep `daml-script` in separate test packages. Never release them.
+- Treat `.Internal` modules as private. The ledger does not enforce this convention.
 
 ## Failure Statuses
 
-The Scoped Authorization Grant, Pausable, Timelock, and Async Vault packages fail with a `FailureStatus` that has a stable `errorId`. In Daml, inspect `FailureStatus.errorId`. For a Ledger API failure, check `ErrorInfo.reason = DAML_FAILURE` and `metadata.error_id`.
+Scoped Authorization Grant, Pausable, Timelock, and Async Vault use stable IDs for structured failures. In Daml, inspect `FailureStatus.errorId`. For Ledger API errors, check `ErrorInfo.reason = DAML_FAILURE` and read `metadata.error_id`.
 
 ## Application Responsibilities
 
-The packages use no contract keys. The application that uses them must:
-
-- Select the canonical contract for each resource.
-- Bind authority and state to that resource.
-- Disclose the contracts that other parties must read.
-- Review all package dependencies. Participant operators upload the DARs and vet the required package IDs.
+The packages have no contract keys. Select one canonical contract per resource. Bind authority and state to that resource. Disclose contracts to the parties that need them. Review all dependencies. Participant operators upload the DARs and vet the required package IDs.

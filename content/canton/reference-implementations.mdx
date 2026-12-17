@@ -2,28 +2,28 @@
 title: Reference Architectures
 ---
 
-[OpenZeppelin/canton-specs](https://github.com/OpenZeppelin/canton-specs/tree/main/docs/reference-architectures) contains four Canton reference architectures.
+[OpenZeppelin/canton-specs](https://github.com/OpenZeppelin/canton-specs/tree/main/docs/reference-architectures) describes four Canton application designs.
 
 ## Privacy-Preserving DEX
 
-The [Privacy-Preserving DEX](/canton/dex) implements this architecture.
+The [DEX](/canton/dex) operator settles trades in constant-product pools without taking custody of traders' funds.
 
 ## Institutional Lending Protocol
 
-The [lending venue](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/lending.md) opens a market for each funder and instrument pair. The funder supplies debt tokens to a treasury. Borrowers draw from the treasury and repay it through Token Standard V2. They need a know-your-customer (KYC) claim from a trusted issuer. Each position requires excess collateral and accrues simple interest at a fixed rate. It has no maturity date.
+Each [lending market](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/lending.md) has one funder, one instrument pair, and a treasury of debt tokens. Borrowers need excess collateral and a know-your-customer (KYC) claim from a trusted issuer. Loans and repayments use Token Standard V2. Positions accrue simple interest at a fixed rate and have no maturity date.
 
-The operator can liquidate a position when its collateral ratio falls below the liquidation threshold. The funder receives the collateral bonus when liquidation restores the required ratio.
+The operator can liquidate positions whose collateral ratio falls below the liquidation threshold. The funder receives a collateral bonus if liquidation restores the required ratio.
 
-The operator uses [Pausable](/canton/library/pausable) to stop position creation, borrowing, collateral withdrawal, and liquidation in a market. Borrowers can still deposit collateral, repay debt, and close positions with no outstanding debt.
+[Pausable](/canton/library/pausable) blocks new positions, borrowing, collateral withdrawals, and liquidation. Borrowers can still add collateral, repay debt, and close debt-free positions.
 
 ## Cross-Chain Stablecoin Payments
 
-In the [stablecoin bridge](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/cross-chain-stablecoin.md), a quorum of attesters confirms an external lock and the recipient's KYC status. The bridge mints wrapped tokens on Canton. The recipient accepts a private Token Standard V2 transfer instruction. In the other direction, the bridge burns wrapped tokens on Canton. The external escrow releases the backing assets in a separate transaction. The external chain records the payment publicly.
+A quorum of [bridge attesters](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/cross-chain-stablecoin.md) confirms the external lock and the recipient's KYC status. The bridge mints wrapped tokens on Canton. The recipient accepts a private Token Standard V2 transfer instruction. Redemption burns the tokens on Canton. The external escrow releases the backing assets in a separate public transaction.
 
 The [Daml prototype](https://github.com/OpenZeppelin/canton-specs/tree/main/experiments/cross-chain-bridge) uses the [token registry](/canton/library/token), [Scoped Authorization Grant](/canton/library/scoped-authorization-grant), and [Pausable](/canton/library/pausable).
 
 ## Confidential Auction
 
-The [confidential auction](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/confidential-auction.md) sells a fixed supply of tokens in one sealed-bid round at a uniform price. The seller reserves the supply. Each bidder reserves the maximum payment through a committed allocation. The seller, operator, and validation hosts can see the bids. Each bidder sees only their own bids.
+The [auction](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/confidential-auction.md) sells tokens at one price in one sealed-bid round. The seller reserves a fixed supply. Bidders commit their maximum payments. The seller, operator, and validation hosts see all bids. Bidders see only their own bids.
 
-The operator accepts bids in batches. A separate auction validation party acts as the sole settlement executor. One transaction checks the result against every accepted bid, settles payments and deliveries, and returns unused funds.
+Only the validation party executes settlement. One transaction checks every accepted bid, settles payments and deliveries, and returns unused funds.
