@@ -23,10 +23,10 @@ Use three contracts, as in the [treasury example](https://github.com/OpenZeppeli
 
 1. Give the governed config a resource identifier and no choices. Make executors observers.
 2. Each business choice must fetch the config and match its signatories and identifier against the business contract.
-3. On the timelock, store the config ID and initialize `pending` to `[]`. Use `ensure isValidConfig config` for the policy. Require `minDelay >= 0` and, if set, `gracePeriod > 0`. Zero `minDelay` disables the delay.
-4. Implement both operation interfaces per operation kind. The `authority` must sign the timelock and every operation. All operation signatories must sign the timelock. Give executors and cancellers access to both.
+3. On the timelock, store the config ID and initialize `pending` to `[]`. Check the policy with `isValidConfig config` in `ensure`. It requires `minDelay >= 0` and, if set, `gracePeriod > 0`. Zero `minDelay` disables the delay.
+4. Write one operation template per operation kind, with the typed parameters, `readyAt`, and `expiresAt`. Implement `Operation` and `Timelocked` on it. The `authority` must sign the timelock and every operation. All operation signatories must sign the timelock. Give executors and cancellers access to both.
 5. The proposer controls a consuming schedule choice. Validate parameters. Create the operation with times from `scheduleAt config readyAt` and the successor timelock with `addPending op pending`.
-6. Validate policy changes with `requireValidConfig`. Schedule them under the current policy. Install them in `apply` for later schedules only.
+6. Validate policy changes with `requireValidConfig`. Schedule them under the current policy. Install them in `apply`. A new policy applies only to later schedules.
 
 ## Operation Lifecycle
 
@@ -38,7 +38,7 @@ Set `target` to the current timelock ID. Each choice forwards its controller as 
 | `Operation_Cancel` | Canceller while pending | `Timelock_Drop` with `CancelOperation` |
 | `Operation_Cleanup` | Anyone at or after `expiresAt` | `Timelock_Drop` with `CleanupOperation` |
 
-Implement `Timelock` with `applyOperation` in `applyImpl` and `dropOperation` in `dropImpl`. The interface relies on these functions to check pending membership, shared authority, permissions, and timing. Both functions archive the operation and timelock before calling `apply` or `unschedule`.
+Implement `Timelock` with `applyOperation` in `applyImpl` and `dropOperation` in `dropImpl`. These functions check pending membership, shared authority, permissions, and timing. The interface does not. Both functions archive the operation and timelock before calling `apply` or `unschedule`.
 
 In `apply`, use `fromInterface` to identify the operation and update the config. Both methods must create a successor with exactly the remaining pending entries.
 
@@ -63,7 +63,7 @@ Each [status](/canton/library#failure-statuses) uses the prefix `openzeppelin.co
 
 - Require operations for privileged changes. Have the protected parties govern package vetting. Upgrades can change `apply`.
 - Signatories can bypass the delay by duplicating the timelock or config. Duplication requires every signatory.
-- Operation signatories can archive directly, bypassing cancellers. Remove stale entries with a recovery choice like `TreasuryTimelock_Prune`.
+- Operation signatories can archive an operation without a canceller check. The lifecycle choices cannot remove its pending entry. Add a recovery choice such as `TreasuryTimelock_Prune`.
 - Cap the pending list and bound `readyAt` when scheduling. Updates copy or scan the list.
 
 ## Time on Canton
@@ -72,5 +72,5 @@ The synchronizer's [ledger-time tolerance](https://github.com/OpenZeppelin/canto
 
 - With equal tolerances, the minimum record-time delay is `max(0, minDelay - 2*T)`.
 - Cleanup requires at least `gracePeriod - T` after `readyAt` in record time. Set `gracePeriod` to hours or days to allow for executor submission.
-- For external preparation, use `scheduleAt`. Allow extra time for `ledger time <= readyAt - minDelay`.
+- `scheduleAt` requires `ledger time <= readyAt - minDelay`. Add a margin to `readyAt` above `ledger time + minDelay`. Use `scheduleAt` for external preparation.
 - `scheduleAfter` computes `readyAt` from ledger time using `getTime`, which limits preparation time.

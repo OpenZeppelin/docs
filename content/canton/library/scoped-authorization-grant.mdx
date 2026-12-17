@@ -17,7 +17,7 @@ An `AuthorizationGrant` lets a grantee reuse a permission wherever the authority
 
 ## The Grant
 
-The `authority` signs and the `grantee` observes. Creation requires `policyEpoch >= 0`. If both ledger-time bounds apply, require `validFrom < validUntil`.
+The `authority` signs and the `grantee` observes. Creation requires `policyEpoch >= 0`, and `validFrom < validUntil` when both ledger-time bounds are set.
 
 - `AuthorizationGrant_Use` lets the grantee record use within the validity window without consuming the grant.
 - `AuthorizationGrant_Revoke` (authority) and `AuthorizationGrant_Renounce` (grantee) archive the grant. Expiry leaves it active.
@@ -53,7 +53,7 @@ If the grantee is not a stakeholder, a stakeholder must disclose the protected c
 
 ## Typed Policies
 
-Implement `HasAuthorizationPolicy` beside the resource template. Pass `this` and `self`, or fetched state with its ID. Select the permission in code.
+Implement `HasAuthorizationPolicy` beside the resource template. It maps a resource, its contract ID, and a permission to a requirement. Pass `this` and `self`, or fetched state with its ID. Select the permission in code, never from caller input.
 
 [`LicenseRegistry`](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/licensing-app-v1/daml/Example/LicensingV1.daml) uses the same [policy](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/licensing-app-v1/daml/Example/LicensingV1/Policy.daml) for issuance and enforcement.
 
@@ -66,7 +66,7 @@ Implement `HasAuthorizationPolicy` beside the resource template. Pass `this` and
 - Call `requireAuthorization` or its typed equivalent `requirePermission` on the selected grant. Both validate it, exercise `AuthorizationGrant_Use`, and return it.
 - `requireAuthorityOrGrant` calls `requireAuthorization` for any presented grant and returns `Some grant`. Without one, the expected authority receives `None`. Other actors trigger `grantRequiredFailure`.
 
-For grants in Splice `ChoiceContext`, guard every interface implementation. Otherwise any actor can exercise the choice.
+Use `requireAuthorityOrGrant` when an interface choice receives the grant in a Splice `ChoiceContext`. Every implementation of that choice must call a guard. Otherwise any party can exercise it.
 
 ## Scope and Resource Identity
 
@@ -81,10 +81,10 @@ See the [error IDs, categories, and metadata](https://github.com/OpenZeppelin/ca
 ## Security Considerations
 
 - Keep the guard on the execution path that commits. A caught exception can roll back a successful check.
-- Allow for synchronizer tolerance between ledger and record times.
+- The validity bounds use ledger time, which can differ from record time by the synchronizer tolerance. Add a margin to real-world deadlines.
 - To remove access, revoke every applicable grant or increase the expected `policyEpoch`. Reusing an epoch can reactivate grants.
-- Verify that the guarded choice records the use. Direct use checks neither authority nor scope.
-- The authority can issue grants directly. Validation cannot authorize the caller to sign other contracts as the authority.
+- Treat a use event as proof only when your guarded choice exercises `AuthorizationGrant_Use`. A direct exercise checks neither authority nor scope.
+- The authority can issue grants directly, so trust it for every scope that it controls. Validation cannot authorize the caller to sign other contracts as the authority.
 
 ## Examples
 

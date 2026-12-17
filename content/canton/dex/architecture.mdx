@@ -32,7 +32,7 @@ Update read permissions separately. Use the replacement configuration and state 
 
 The backend checks the party and grant. It quotes liquidity or discloses `PoolState`. The client calculates swap quotes locally without sending amounts.
 
-Concurrent `PoolAccess` requests leave `PoolState` unchanged. Each calls `AllocationFactory_Allocate` per token in one transaction. Allocations name `dvv` as executor and reference `Pool`. Their shared settlement ID encodes signed terms. The backend queues requests from ledger allocations.
+The `PoolAccess` request choices do not change `PoolState`, so traders can submit concurrently. Each request calls `AllocationFactory_Allocate` per token in one transaction. Allocations name `dvv` as executor and reference `Pool`. Their shared settlement ID encodes signed terms. The backend queues requests from ledger allocations.
 
 ## Batch Settlement
 
@@ -55,13 +55,13 @@ In the next batch, list excluded settlement IDs, comma-separated, under [`exclud
 
 ## Token Standard V2
 
-Check [registry support](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/integration-guide.md#token-standard) for Splice interfaces before listing.
+Before you list a token, check that its [registry](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/integration-guide.md#token-standard) supports:
 
 - Committed iterated allocations, atomic allocation and settlement, and executor cancellation
 - Admin-signed allocations and settlement restricted to the registry's allocation template
 - Full transfers without deductions, refunds at settlement, and one holding per reserve
 
-Require `dvv` as LP admin. Mint and burn only through pool settlement.
+`Pool` requires `dvv` as the LP token admin. Mint and burn LP tokens only through the pool settlement choices.
 
 ### List a Token from Another Registry
 
@@ -69,7 +69,7 @@ Require `dvv` as LP admin. Mint and burn only through pool settlement.
 2. If `dvv` cannot read a factory, get its `contractId` and `templateId` from the registry admin's disclosure. Set `DEX_REGISTRY_FACTORY_DISCLOSURES` on the backend to a JSON array of these pairs.
 3. From `app/`, run `make docker-run` (Docker) or `make build-contracts` (native).
 
-[Remote onboarding](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/onboarding/party-admission.ts) checks package IDs. Keep factories accessible.
+[Remote onboarding](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/onboarding/party-admission.ts) uses these IDs only for package checks. Requests and settlement still need access to the factory contracts.
 
 ### Bundled Registry
 
@@ -81,8 +81,8 @@ The [audit](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) c
 
 The operator observes `PoolConfig` and `PoolState` and sees requests. Traders see their grants and receipts. Registries control token transaction disclosure.
 
-Disclose `Pool`, `PoolConfig`, and allocation factories. Include the grant for wallets. For settlement, add settlement factories and both current reserve holdings. The ledger rejects stale holdings.
+The backend discloses the grant, `Pool`, `PoolConfig`, and the allocation factories to the trader's wallet. The operator's settlement command discloses `Pool`, `PoolConfig`, the allocation and settlement factories, and both reserve holdings of the cited `PoolState`. The ledger rejects a holding that an earlier batch consumed.
 
 Use base and quote factories for swaps. Include LP factories for liquidity.
 
-Implement an [optional auditor](https://github.com/OpenZeppelin/canton-dex/blob/main/docs/dex.md) by hosting `dvv` with observation permission. Check receipts, skips, and cancellations.
+Implement an [optional auditor](https://github.com/OpenZeppelin/canton-dex/blob/main/docs/dex.md) by hosting `dvv` with observation permission. The auditor checks receipts, skip reasons, and cancellation codes.

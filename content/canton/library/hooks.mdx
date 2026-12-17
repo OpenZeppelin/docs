@@ -18,7 +18,7 @@ To prevent double spending, reject other templates and archive accepted holdings
 - `withEventLog` supplies the event log host.
 - `eventObservers` adds observers to each account's holdings-change events. Participants must host these parties and vet the packages or the workflow fails.
 
-For freezes, keep one active policy contract per admin and account. Require its ID in `ChoiceContext`. Verify its template, signatories, admin, and account. In `settleBatchImpl`, use `select` to forward only each authorizer's entries. Check the exercised holding separately on owner unlock, merge, and split.
+For freezes, keep one active policy contract per admin and account. Require its ID in `ChoiceContext`. Verify its template, signatories, admin, and account. In `settleBatchImpl`, use `select` to forward only each authorizer's entries. Check the exercised holding in owner unlock, merge, and split. These choices call no consumption hook on it.
 
 Blocking delivery and return keeps funds locked until the lock expires. Allow a trusted party to lift restrictions without replacing locked holdings. Hooks cannot identify a holding's rules contract. To bind the admin, require another party to sign holdings and pending contracts.
 
@@ -29,8 +29,8 @@ Blocking delivery and return keeps funds locked until the lock expires. Allow a 
 In `openzeppelin-async-vault-utils`, a hook failure aborts the transaction. `defaultVaultPolicy` limits batches to 25 requests through `maxBatchSize`.
 
 - `requestDepositImpl` calls `authorizeDeposit` with validated terms and `RequestArgs.vault` before allocation. The default accepts all deposits. Redemptions skip this hook.
-- `settleBatchImpl` and `settleTrackedBatchImpl` call `checkPrice` before pricing and `checkFills` before moving tokens. Both hooks receive the initial state. The default accepts only the recorded price and allows every `SettledBatch`.
+- `settleBatchImpl` and `settleTrackedBatchImpl` call `checkPrice` before pricing and `checkFills` before moving tokens. Both hooks receive the state before the batch. The default accepts only the recorded price and allows every `SettledBatch`.
 
-Read the gate ID from the vault contract. Set `authorizeDeposit = checkDepositGate config gateCid`. This checks that the gate names the vault admin. `DepositGate_Check` uses only the admin's and gate signatories' authority.
+Read the gate ID from the vault contract, never from the requester. Set `authorizeDeposit = checkDepositGate config gateCid`. This checks that the gate names the vault admin. `DepositGate_Check` uses only the admin's and gate signatories' authority.
 
 [Policy rules](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/vault/async-vault-utils/README.md#hooks) | [Custom vault example](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/vault/async-vault-custom) | [Vault template rules](/canton/library/vault#hooks)

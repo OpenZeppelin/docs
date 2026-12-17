@@ -4,7 +4,7 @@ title: Integration
 
 ## Use the Client SDK
 
-Build the private [`@canton-dex/client`](https://github.com/OpenZeppelin/canton-dex/tree/main/app/client) package in the `app/` npm workspace with Node.js 26 and Make.
+Build the private [`@canton-dex/client`](https://github.com/OpenZeppelin/canton-dex/tree/main/app/client) package in the `app/` npm workspace with Node.js 26 and Make. The package is not on npm, so import it from a package in that workspace.
 
 ```sh
 npm ci
@@ -13,7 +13,7 @@ make build-client
 
 `loadAccessToken` supplies each request's bearer token. [LocalNet](/canton/dex/run-locally) uses Keycloak at `http://keycloak.localhost:8082`, realm `Dex`, client `dex-web`.
 
-Set the host `baseUrl` to `http://localhost:18080`. Browsers use [Vite's same-origin proxy](https://github.com/OpenZeppelin/canton-dex/blob/main/app/frontend/vite.config.ts) (`/api`). The backend omits CORS headers.
+For Node.js on the host, set `baseUrl` to `http://localhost:18080`. The backend sends no CORS headers, so a browser uses `/api` through [Vite's same-origin proxy](https://github.com/OpenZeppelin/canton-dex/blob/main/app/frontend/vite.config.ts).
 
 ### Calculate a Swap Quote
 
@@ -84,6 +84,6 @@ After expiry, call `client.swaps.loadSwapRecovery(inputAllocation, leg)` and [`a
 
 ## Custody, Compliance, and Risk Management
 
-- Keep keys in wallets. Verify the party, grant, holdings, limits, and deadline before signing. Support [withdrawal of expired allocations](/canton/dex/flows#cancellation-and-recovery) independently.
-- LocalNet accepts [simulated document metadata](https://github.com/OpenZeppelin/canton-dex/blob/main/app/shared/src/api/onboarding.ts). Connect KYC/KYB to [onboarding review](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/onboarding/workflow.ts). Screen parties off-ledger before quotes and [settlement](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/settlements/settlement-engine.ts). Only the [contracts](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Tokens.daml) expose `Screening` cancellations.
+- Keep keys in wallets. Verify the party, grant, holdings, limits, and deadline before signing. Support [withdrawal of expired allocations](/canton/dex/flows#cancellation-and-recovery) without the operator.
+- LocalNet accepts [simulated document metadata](https://github.com/OpenZeppelin/canton-dex/blob/main/app/shared/src/api/onboarding.ts). Connect KYC/KYB to [onboarding review](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/onboarding/workflow.ts). Screen parties off-ledger before quotes and [settlement](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/settlements/settlement-engine.ts). The [contracts](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Tokens.daml) support the `Screening` cancellation reason. The backend API does not expose it.
 - Check registry freeze, seizure, and LP transfer rules. Monitor deadlines, skips, and reserves. Compare receipts with signed limits. [Control settlement](/canton/dex/flows#pause-and-resume) with `client.admin.pausePool(poolId)` and `client.admin.resumePool(poolId)`.
