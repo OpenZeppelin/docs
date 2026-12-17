@@ -2,55 +2,46 @@
 title: Get Started
 ---
 
-This guide covers the prerequisites and the basic project wiring for building on Canton with OpenZeppelin's Daml packages.
-
-<Callout type="info">
-  These packages target the Canton 3.4.x baseline and are under active
-  development. Pin exact versions from the package manifests in
-  [`OpenZeppelin/canton-contracts`](https://github.com/OpenZeppelin/canton-contracts)
-  rather than copying version numbers from this page.
-</Callout>
-
 ## Prerequisites
 
-- **JDK 21+**: the Daml toolchain runs on Java. Install any JDK 21 or newer - e.g. OpenJDK or Eclipse Adoptium both work - and make sure `JAVA_HOME` points at it.
-- **DPM (Daml Package Manager)**: Digital Asset's package manager and SDK installer. Install it, then use it to provision the Daml SDK / Canton baseline:
+Install JDK 21 or later, `shasum`, and `jq`. Set `JAVA_HOME`. Install Daml Package Manager (DPM).
 
 ```bash
 curl https://get.digitalasset.com/install/install.sh | sh
-dpm install 3.4.11   # or the baseline pinned in your project's daml.yaml
+export PATH="$HOME/.dpm/bin:$PATH"
 ```
 
-- **A Daml project**: a directory with a `daml.yaml` (single package) or a `multi-package.yaml` (workspace of packages). New to Daml? Start with the [Daml documentation](https://docs.digitalasset.com/) and the [Canton Network overview](https://www.canton.network/).
+The packages use Daml SDK `3.5.8` and Daml-LF `2.1`. Create `my-app/daml/MyApp/` and `my-app-test/daml/MyApp/` in the same parent directory as `canton-contracts/`.
 
-## Add OpenZeppelin Packages
+## Use the Released Token DARs
 
-OpenZeppelin's Canton library is distributed as Daml packages: each primitive is its own DAR, so you add only the ones you need.
-
-<Callout type="warn">
-  Experimental and work in progress. All library packages are version 0.x,
-  unaudited, and not yet a stable public API: interfaces may change before a
-  1.0 release, and they are not intended for production use. They live under
-  [`experiments/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/experiments)
-  in `OpenZeppelin/canton-contracts` and move to `packages/` when they are
-  released.
-</Callout>
-
-**1. Get the DARs.** The source of truth for production DARs is the [`dars/released/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/dars) directory in `OpenZeppelin/canton-contracts`: it holds immutable DARs copied from tagged GitHub Releases, indexed in `dars/manifest.yaml` with the package IDs and SHA-256 digests operators need for verification and vetting. No production releases have been published yet, so for now build the library packages from source:
+Clone the repository for the three released [token](/canton/library/token) DARs in `dars/released/` and seven Splice DARs in [`dars/vendor/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/dars/vendor).
 
 ```bash
 git clone https://github.com/OpenZeppelin/canton-contracts.git
-cd canton-contracts
-dpm install
-dpm build --all
 ```
 
-Library packages live under `experiments/` until their first release, grouped by category (`experiments/access/` for authorization and ownership, `experiments/security/` for operational security, `experiments/token/` for the Token Standard V2 (CIP-112) token and settlement package); released packages will live under `packages/`. Each package's DAR lands in its own `.daml/dist/` directory (for example `experiments/security/pausable-v1/.daml/dist/openzeppelin-pausable-v1-0.1.0.dar`).
+You can also download the token DARs from [GitHub Releases](https://github.com/OpenZeppelin/canton-contracts/releases). Download the vendor DARs separately and adjust the paths below.
 
-**2. Declare them as data-dependencies.** In your project's `daml.yaml`, reference the built DARs under `data-dependencies` (not `dependencies`, which is for the SDK's own libraries):
+### Verify the DARs
+
+Install the SDK with `dpm install 3.5.8`. Run these checks in each DAR's directory. Substitute its filename.
+
+```bash
+shasum -a 256 openzeppelin-token-cip112-v1-1.0.0.dar
+dpm damlc inspect-dar --json openzeppelin-token-cip112-v1-1.0.0.dar | jq -r .main_package_id
+```
+
+Compare the SHA-256 hash and main package ID with `sha256` and `main-package-id` in [`dars/manifest.yaml`](https://github.com/OpenZeppelin/canton-contracts/blob/main/dars/manifest.yaml). Stop on any mismatch. Participant operators vet the main and dependency IDs in `package-ids`.
+
+### Add the DARs to Your Project
+
+The vendor DARs match Splice `0.8.3` byte for byte. Splice deployments already vet these package IDs. Never rebuild them. Different package IDs prevent interoperability with wallets and registries.
+
+In `my-app/daml.yaml`, use `dependencies` for SDK libraries and `data-dependencies` for DARs. Include the Splice DARs for `Splice.Api.Token.*` imports.
 
 ```yaml
-sdk-version: 3.4.11
+sdk-version: 3.5.8
 name: my-app
 source: daml
 version: 0.1.0
@@ -58,50 +49,117 @@ dependencies:
   - daml-prim
   - daml-stdlib
 data-dependencies:
-  - ../canton-contracts/experiments/access/access-control-v1/.daml/dist/openzeppelin-access-control-v1-0.1.0.dar
-  - ../canton-contracts/experiments/access/ownable-v1/.daml/dist/openzeppelin-ownable-v1-0.1.0.dar
-  - ../canton-contracts/experiments/security/pausable-v1/.daml/dist/openzeppelin-pausable-v1-0.1.0.dar
+  - ../canton-contracts/dars/released/openzeppelin-token-cip112-types-v1/1.0.0/openzeppelin-token-cip112-types-v1-1.0.0.dar
+  - ../canton-contracts/dars/released/openzeppelin-token-cip112-utils/1.0.0/openzeppelin-token-cip112-utils-1.0.0.dar
+  - ../canton-contracts/dars/released/openzeppelin-token-cip112-v1/1.0.0/openzeppelin-token-cip112-v1-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-api-token-metadata-v1-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-api-token-holding-v2-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-api-token-transfer-events-v2-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-api-token-allocation-v2-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-api-token-transfer-instruction-v2-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-api-token-allocation-instruction-v2-1.0.0.dar
+  - ../canton-contracts/dars/vendor/splice-token-standard-utils-2.0.0.dar
 build-options:
   - --target=2.1
 ```
 
-Adjust the paths to wherever you cloned the repo, and pin the exact versions from its package manifests. If you only need one primitive, list only that DAR.
-
-**3. Import and build.** Import the modules you declared and build your project:
+Save this module as `my-app/daml/MyApp/Registry.daml`.
 
 ```daml
-import OpenZeppelin.PausableV1
+module MyApp.Registry where
+
+import DA.Time (days, hours)
+
+import OpenZeppelin.Token.Cip112.TypesV1 (RegistryConfig (..))
+import OpenZeppelin.Token.Cip112.V1.Registry (TokenRules (..))
+
+registry : Party -> TokenRules
+registry admin = TokenRules with
+  config = RegistryConfig with
+    admin
+    maxTTL = days 7
+    lockGrace = hours 1
 ```
 
+Run `dpm build` in `my-app/`.
+
+## Build the Other Packages from Source
+
+The other ten packages have no release. Record the commit because package IDs can change. Use the released token DARs. The token packages on `main` use version `0.1.0` and have different IDs.
+
+From the parent directory of the clone, run the following commands.
+
 ```bash
-# from your project root, with DPM on PATH
+cd canton-contracts
+git rev-parse HEAD
+dpm install
+dpm build --all
+```
+
+For individual builds, set `DAML_PACKAGE` and build dependencies first.
+
+```bash
+DAML_PACKAGE=packages/security/api-pausable-v1 dpm build
+DAML_PACKAGE=packages/security/pausable-utils dpm build
+```
+
+Each build writes a DAR to the package's `.daml/dist/` directory. Add the DAR and its dependencies to `my-app/daml.yaml` under `data-dependencies`.
+
+```yaml
+  - ../canton-contracts/packages/security/api-pausable-v1/.daml/dist/openzeppelin-api-pausable-v1-0.1.0.dar
+  - ../canton-contracts/packages/security/pausable-utils/.daml/dist/openzeppelin-pausable-utils-0.1.0.dar
+```
+
+## Test Against a Local Ledger
+
+Keep Daml Script tests in a separate package so that the application DAR excludes `daml-script`.
+
+Create `my-app-test/daml.yaml`. For direct library imports, add the corresponding DARs under `data-dependencies`.
+
+```yaml
+sdk-version: 3.5.8
+name: my-app-test
+source: daml
+version: 0.1.0
+dependencies:
+  - daml-prim
+  - daml-stdlib
+  - daml-script
+data-dependencies:
+  - ../my-app/.daml/dist/my-app-0.1.0.dar
+build-options:
+  - --target=2.1
+```
+
+Save the test as `my-app-test/daml/MyApp/RegistryTest.daml`.
+
+```daml
+module MyApp.RegistryTest where
+
+import DA.Assert ((===))
+import Daml.Script
+import MyApp.Registry (registry)
+
+testLaunch : Script ()
+testLaunch = script do
+  admin <- allocateParty "admin"
+  cid <- submit admin do
+    createCmd (registry admin)
+  Some rules <- queryContractId admin cid
+  rules.config.admin === admin
+```
+
+Run `dpm test` in `my-app-test/`. To test uploads, visibility, and ledger time, use a sandbox.
+
+```bash
+# in my-app/
+dpm sandbox --static-time --ledger-api-port 6865 --dar .daml/dist/my-app-0.1.0.dar
+
+# in a second terminal, in my-app-test/
 dpm build
+dpm script --dar .daml/dist/my-app-test-0.1.0.dar \
+  --script-name MyApp.RegistryTest:testLaunch \
+  --ledger-host localhost --ledger-port 6865 --static-time
 ```
 
-Refer to each component's page for the module path to import and the templates and interfaces it exposes:
-
-- [Access Control](/canton/library/access-control)
-- [Ownable](/canton/library/ownable)
-- [Pausable](/canton/library/pausable)
-
-## Test Against a Local Canton Ledger
-
-Daml Script tests run in-memory by default, but you can point the same scripts at a real local Canton ledger over gRPC, which is useful for validating time semantics, party visibility, and DAR uploads before targeting a shared network:
-
-```bash
-# start a local sandbox with your DAR uploaded
-dpm sandbox --dar .daml/dist/<your-package>.dar
-
-# run a script against it over the Ledger API
-dpm script --dar .daml/dist/<your-package>.dar \
-  --script-name My.Module:myScript \
-  --ledger-host localhost --ledger-port 6865
-```
-
-If your scripts control ledger time with `setTime`, start the sandbox with `--static-time` and pass `--static-time` to `dpm script` as well: both default to wall-clock time, and ledger time only moves forward.
-
-## Explore Further
-
-- The **[Settlement (CIP-112)](/canton/settlement)** primitive shows how to compose the library into an atomic, value-moving settlement flow.
-- The **[Reference Implementations](/canton/reference-implementations)** walk through complete application blueprints built on these pieces.
-- The [Canton Improvement Proposals (CIPs)](https://github.com/canton-foundation/cips) repository holds the ecosystem standards these packages align with.
+If a script calls `setTime`, use `--static-time` on both commands. The clock only moves forward. The sandbox retains state between runs. Use unique party hints.

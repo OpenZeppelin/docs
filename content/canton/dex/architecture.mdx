@@ -1,0 +1,88 @@
+---
+title: Architecture
+---
+
+## Contracts
+
+[`canton-dex-ri`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml.yaml) uses Daml SDK 3.7.1 and targets Daml-LF 2.4.
+
+- `Pool` identifies the base, quote, and LP tokens, reserve account, and locked LP supply. The API uses its stable contract ID as `poolId`.
+- `PoolConfig` stores the fee in basis points and each token's allocation and settlement factories. Only `dvv` controls `PoolConfig_Update`.
+- `PoolState` records reserve amounts, one holding per reserve, and LP supply.
+
+Reject duplicate instrument pairs in either order. Enforce unique `PoolSettings.poolId` values per `dvv`. Duplicates share a reserve account and LP instrument.
+
+## Venue Delegation
+
+As `venueOperator`, manage grants, settlements, and cancellations through [`VenueDelegation`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/VenueDelegation.daml). The `dvv` signature authorizes all batches. Enforce one delegation per venue off-ledger.
+
+Host `dvv` with confirmation permission on the operator's participant. Give the [backend](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/venue/pools.ts) `CanReadAs` for `dvv` to read grants and, after handover, `Pool`. A [separate service](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/dex.md) can read as `dvv` and disclose these contracts.
+
+Each participant hosting a stakeholder must vet `canton-dex-ri`, the Token Standard V2 interfaces, and all three registries' packages. Vet on venue nodes before startup and trader nodes before their first request.
+
+`dvv` controls these choices.
+
+- `VenueDelegation_Revoke` stops settlement until `dvv` creates another delegation.
+- `VenueDelegation_Handover` atomically replaces the delegation, factory, and listed pools' configurations and states. Pool IDs, grants, holdings, and pending allocations stay valid.
+- `VenueDelegation_AdoptPools` restores settlement for omitted pools.
+
+Update read permissions separately. Use the replacement configuration and state IDs. Only the founding operator observes `Pool`. Successors can use `PoolConfig_GetPool`.
+
+## Request Intake
+
+The backend checks the party and grant. It quotes liquidity or discloses `PoolState`. The client calculates swap quotes locally without sending amounts.
+
+The `PoolAccess` request choices do not change `PoolState`, so traders can submit concurrently. Each request calls `AllocationFactory_Allocate` per token in one transaction. Allocations name `dvv` as executor and reference `Pool`. Their shared settlement ID encodes signed terms. The backend queues requests from ledger allocations.
+
+## Batch Settlement
+
+Settle one batch per pool at a time. [Pool choices](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Pool.daml) accept 1 to 20 requests of one type. The backend batches liquidity requests but submits [one swap per batch](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/swaps/settlement-ledger.ts).
+
+1. The pool checks configuration, state, and holdings. It rejects duplicate allocations.
+2. It checks grants, allocations, deadlines, and limits in submission order against updated reserves.
+3. For each token, it creates a matching allocation and calls `SettlementFactory_SettleBatch` with both allocations.
+4. If any request settles, the pool verifies holdings and replaces `PoolState` once. Transfers and receipts commit with that update.
+
+`SwapReceipt` and `LiquidityReceipt` identify the batch's consumed state. Use the result's `stateCid` for the next batch.
+
+### Skipped Requests and Failed Batches
+
+Skipped requests retain active allocations. The pool reports each reason. The backend can defer liquidity requests during simulation and tries to cancel skipped ones. It can retry swaps below `minOut` after state or configuration changes.
+
+Fetching an archived grant, allocation, or holding aborts the batch. Each trader's participant must confirm settlement and cancellation. Missing confirmation aborts the batch and blocks cancellation. Exclude that trader's requests and resubmit the rest. Traders can [withdraw expired allocations](/canton/dex/flows#cancellation-and-recovery).
+
+In the next batch, list excluded settlement IDs, comma-separated, under [`excludedNoConfirmationKey`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Tokens.daml) in `meta`. The backend leaves `meta` empty.
+
+## Token Standard V2
+
+Before you list a token, check that its [registry](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/integration-guide.md#token-standard) supports:
+
+- Committed iterated allocations, atomic allocation and settlement, and executor cancellation
+- Admin-signed allocations and settlement restricted to the registry's allocation template
+- Full transfers without deductions, refunds at settlement, and one holding per reserve
+
+`Pool` requires `dvv` as the LP token admin. Mint and burn LP tokens only through the pool settlement choices.
+
+### List a Token from Another Registry
+
+1. Copy the DAR whose main package defines the factory to `app/contracts/dars/registries/`.
+2. If `dvv` cannot read a factory, get its `contractId` and `templateId` from the registry admin's disclosure. Set `DEX_REGISTRY_FACTORY_DISCLOSURES` on the backend to a JSON array of these pairs.
+3. From `app/`, run `make docker-run` (Docker) or `make build-contracts` (native).
+
+[Remote onboarding](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/onboarding/party-admission.ts) uses these IDs only for package checks. Requests and settlement still need access to the factory contracts.
+
+### Bundled Registry
+
+[Tests](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/tests/daml.yaml) and [LocalNet](https://github.com/OpenZeppelin/canton-dex/blob/main/app/demo/daml.yaml) use [`openzeppelin-token-cip112-v1-0.1.0.dar`](https://github.com/OpenZeppelin/canton-dex/tree/main/app/contracts/dars). It bundles `openzeppelin-token-cip112-types-v1`, `openzeppelin-token-cip112-utils`, and `openzeppelin-token-cip112-v1` at `0.1.0`.
+
+The [audit](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers only the [token packages'](/canton/library/token) `1.0.0` Daml sources. It excludes this DAR and the DEX contracts.
+
+## Privacy and Disclosure
+
+The operator observes `PoolConfig` and `PoolState` and sees requests. Traders see their grants and receipts. Registries control token transaction disclosure.
+
+The backend discloses the grant, `Pool`, `PoolConfig`, and the allocation factories to the trader's wallet. The operator's settlement command discloses `Pool`, `PoolConfig`, the allocation and settlement factories, and both reserve holdings of the cited `PoolState`. The ledger rejects a holding that an earlier batch consumed.
+
+Use base and quote factories for swaps. Include LP factories for liquidity.
+
+Implement an [optional auditor](https://github.com/OpenZeppelin/canton-dex/blob/main/docs/dex.md) by hosting `dvv` with observation permission. The auditor checks receipts, skip reasons, and cancellation codes.

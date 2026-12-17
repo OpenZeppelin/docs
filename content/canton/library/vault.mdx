@@ -1,0 +1,68 @@
+---
+title: Async Vault
+---
+
+Each batch settles deposits and redemptions at one price. A request locks only the requester's holdings and reads no price.
+
+Both Token Standard V2 registries must accept ten decimal places and complete allocation, withdrawal, cancellation, and settlement within the calling transaction.
+
+## Packages
+
+[Build the five unreleased packages from source](/canton/get-started#build-the-other-packages-from-source).
+
+| Package | Module | Contents |
+| --- | --- | --- |
+| `openzeppelin-api-async-vault-v1` | `OpenZeppelin.Api.AsyncVaultV1` | [Frozen `DepositGate` interface](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/vault/api-async-vault-v1/README.md) |
+| `openzeppelin-async-vault-types-v1` | `OpenZeppelin.AsyncVault.TypesV1` | [Configuration, state, terms, results](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/vault/async-vault-types-v1/README.md) |
+| `openzeppelin-async-vault-utils` | `OpenZeppelin.AsyncVault.Utils.Gate`, `.Math`, `.Request`, `.Reserves`, `.Settlement` | [Choice bodies, pricing, and limits](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/vault/async-vault-utils/README.md) |
+| `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` | `Vault`, `VaultLedger`, `DepositRequest`, `RedeemRequest` |
+| `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` | [Optional gate](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/vault/async-vault-permits-v1/README.md). Requires `openzeppelin-scoped-authorization-grant-v1`. |
+
+## Roles
+
+The vault admin signs the `Vault`, each request, and the `VaultLedger`. The share admin and custodian account parties sign the ledger to authorize share issuance, burns, and pool transfers.
+
+Use a regular account. The custodian account cannot request a deposit or a redemption. The owner and any distinct provider authorize requests and cancellations.
+
+## Lifecycle
+
+- **Request.** Disclose the `Vault` and allocation factories to the requester. For deposits, disclose any gate. Verify factory IDs against both registries before submission. `Vault_RequestDeposit` and `Vault_RequestRedeem` each create two allocations. One locks funds in escrow. The other authorizes receipt of proceeds.
+- **Settle.** The operator submits requests and one price to `VaultLedger_SettleBatch`. Disclose both registries' factories, funding holdings, and contracts for each escrow to the operator. For `TokenRules`, include locked holdings. Any failure aborts the batch.
+- **Cancel or reject.** The requester exercises `DepositRequest_Cancel` or `RedeemRequest_Cancel`. The operator exercises `DepositRequest_Reject` or `RedeemRequest_Reject`. Both require two active allocations and release escrow immediately. After one direct withdrawal, withdraw the other allocation too.
+- **Expire.** At or after the deadline, the operator can exercise `DepositRequest_Expire` or `RedeemRequest_Expire`. Neither releases funds. Withdraw remaining allocations on their registries.
+- **Track reserves.** The operator exercises `VaultLedger_RecordReserves` with unlocked custodian holdings that the underlying instrument's admin signs. After the admin exercises `VaultLedger_TrackPool`, only tracked holdings fund batches. Pass `poolHoldingCids = []`. Recording reserves replaces the tracked holdings.
+- **Replace factories.** All ledger signatories exercise `VaultLedger_SetRegistries` together. The admin replaces the `Vault` with matching IDs.
+
+## Hooks
+
+[Customize `VaultPolicy`](/canton/library/hooks#vaultpolicy)
+
+- `authorizeDeposit` accepts all deposits unless the admin sets `depositGate`. Replace the `Vault` to change gates. Redemptions skip the gate.
+- `checkPrice` enforces the band the admin sets with `VaultLedger_SetPriceBand`. Set `maxDeviation` from zero to one as a fraction of `referencePrice` in either direction. At one, the price must be positive and at most `2 * referencePrice`.
+- `checkFills` accepts all fills. Use custom templates to restrict fills.
+- `VaultLedger.maxBatchSize` overrides the policy default. The admin sets this positive integer with `VaultLedger_SetMaxBatchSize`.
+
+## Deposit Permits
+
+1. The admin creates `DepositPermitRules` and sets `depositGate = Some (toInterfaceContractId permitRules)`.
+2. The admin issues the validator a vault-specific `AuthorizationGrant` with `DepositPermitRules_Appoint`.
+3. The validator issues a `DepositPermit` with `DepositPermitRules_Enable`. With `sameNamespaceOnly`, the validator and the owner must share a namespace.
+4. Pass `permitArgs permitCid` in `RequestArgs.vault`. Each deposit requires the owner's permit and the validator's valid grant. The validator's participant must confirm each deposit request.
+
+Disclose the rules to the validator and requester. Disclose the validator's grant to the requester. Revoke every applicable grant to remove a validator. To disable a depositor, remove every permit through `DepositPermit_Remove` (validator) or `DepositPermit_Revoke` (admin).
+
+## Security Considerations
+
+- Set `minSharesOut` for deposits or `minAssetsOut` for redemptions. The operator chooses whether and when to settle before the deadline.
+- The settlement executors (admin and operator) can jointly settle escrow without issuing shares. A party that holds both roles can do this alone.
+- Choose trusted gates because they use the admin's authority.
+- Assign each vault a unique `vaultId` per admin. Grants and permits apply across rules with matching admin, ID, and `policyEpoch`.
+- Avoid double counting with a dedicated custodian account. Reserves give a lower bound when recorded. Only batches update them between recordings.
+- Signatories can replace the ledger with any reserves, share total, and price.
+
+[Visibility and security requirements](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/vault/async-vault-v1/README.md)
+
+## Examples
+
+- [Fund](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/vault/async-vault-fund-test) uses permits, pool tracking, and two `TokenRules` registries.
+- [Lending pool](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/vault/async-vault-custom) enforces a minimum deposit, a nondecreasing price, and a redemption limit per batch.
