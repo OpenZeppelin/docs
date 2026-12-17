@@ -2,16 +2,11 @@
 title: Scoped Authorization Grant
 ---
 
-An authority issues an `AuthorizationGrant` that lets one party perform one operation on one resource. A protected choice checks the grant against a requirement that it derives from its own trusted state. A grant can have a validity window. The authority can revoke it, and the grantee can renounce it. Role-based access control maps each role to one permission, as the treasury example shows.
+An `AuthorizationGrant` lets a grantee use a permission wherever the authority and the scope match. The protected choice derives its requirement from trusted contract state. Role-based access control maps each role to one permission, as the treasury example shows.
 
 | Package | Module | Dependencies | Status |
 | --- | --- | --- | --- |
 | `openzeppelin-scoped-authorization-grant-v1` | `OpenZeppelin.ScopedAuthorizationGrantV1` | `daml-prim`, `daml-stdlib` | Not released. [Build from source](/canton/get-started#build-the-other-packages-from-source). |
-
-```daml
-import DA.Functor (void)
-import qualified OpenZeppelin.ScopedAuthorizationGrantV1 as SAG
-```
 
 ## Types
 
@@ -33,46 +28,46 @@ import qualified OpenZeppelin.ScopedAuthorizationGrantV1 as SAG
 | `AuthorizationGrant_Revoke` | `authority` | Yes | Archives the grant. |
 | `AuthorizationGrant_Renounce` | `grantee` | Yes | Archives the grant. |
 
-Expiry does not archive a grant. A later use of a revoked or renounced grant fails.
+Expiry does not archive a grant.
 
 ## Guarding a Choice
 
 Make `authorization.actor` the controller, derive the requirement from the contract state, and call the guard before the protected work:
 
 ```daml
-nonconsuming choice ProtectedOperation : ()
-  with authorization : SAG.Authorization
-  controller authorization.actor
-  do
-    let requirement = SAG.AuthorizationRequirement with
-          expectedAuthority = administrator
-          expectedScope = scopeFromThisContract
-    void $ SAG.requireAuthorization authorization requirement
-    -- protected effects
+module MyApp.Access where
+
+import DA.Functor (void)
+import qualified OpenZeppelin.ScopedAuthorizationGrantV1 as SAG
+
+template Resource
+  with
+    administrator : Party
+    requiredScope : SAG.AuthorizationScope
+  where
+    signatory administrator
+
+    nonconsuming choice ProtectedOperation : ()
+      with authorization : SAG.Authorization
+      controller authorization.actor
+      do
+        let requirement = SAG.AuthorizationRequirement with
+              expectedAuthority = administrator
+              expectedScope = requiredScope
+        void $ SAG.requireAuthorization authorization requirement
 ```
 
-`requireAuthorization` fetches the grant, checks the authority, the grantee, and the scope, then exercises `AuthorizationGrant_Use`. It returns the grant.
+`requireAuthorization` fetches the grant, checks the authority, the grantee, and the scope, then exercises `AuthorizationGrant_Use`.
 
-The grantee is usually not a stakeholder of the protected contract, so a stakeholder must disclose that contract to the grantee before it can exercise the choice. Each guarded call also brings in the grant's `authority` as a confirming party, so the authority's participant must be online for every protected call. Prefer an authority that already signs the protected contract.
+If the grantee is not a stakeholder of the protected contract, a stakeholder must disclose that contract to the grantee. The grant's `authority` confirms each guarded call, so its participant must be online. Prefer an authority that already signs the protected contract.
 
-<Callout type="warn">
-  Never take the expected authority, resource, permission, or epoch from choice
-  arguments. A caller that supplies the requirement chooses the policy that it
-  is checked against.
-</Callout>
+Never derive the expected authority or scope from caller input. The caller could select its own policy.
 
 ## Typed Policies
 
-`HasAuthorizationPolicy` makes issuance and guarding use the same requirement. Define a permission type and an instance next to the resource template:
+`HasAuthorizationPolicy` makes issuance and guarding use the same requirement. Define a permission type and an instance next to the resource template. See the [`LicenseRegistry` implementation](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/licensing-app-v1/daml/Example/LicensingV1.daml) and its [policy module](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/licensing-app-v1/daml/Example/LicensingV1/Policy.daml).
 
-```daml
-instance SAG.HasAuthorizationPolicy LicenseRegistry Policy.LicensingPermission where
-  authorizationRequirement registry cid Policy.IssueLicense = SAG.AuthorizationRequirement with
-    expectedAuthority = registry.licensor
-    expectedScope = Policy.issueLicenseScope cid registry.registryId registry.policyEpoch
-```
-
-The protected choice then calls `void $ SAG.requirePermission this self Policy.IssueLicense authorization`. Pass `this` and `self`, or fetched state with the contract ID that fetched it. Select the permission in code, not from caller input.
+The protected choice calls `void $ SAG.requirePermission this self Policy.IssueLicense authorization`. The issuing choice uses `SAG.authorizationRequirement this self Policy.IssueLicense`. Pass `this` and `self`, or fetched state with the contract ID that fetched it. Select the permission in code, not from caller input.
 
 ## Functions
 
@@ -82,7 +77,7 @@ The protected choice then calls `void $ SAG.requirePermission this self Policy.I
 | `requirePermission` | Yes | As `requireAuthorization`, with the requirement from `HasAuthorizationPolicy`. |
 | `checkAuthorization` | No | `Right grant`, or `Left FailureStatus` with the first mismatch. |
 | `checkPermission` | No | As `checkAuthorization`, with the requirement from `HasAuthorizationPolicy`. |
-| `requireAuthorityOrGrant` | When a grant is presented | `None` when the actor is the expected authority and presents no grant. Otherwise the result of `requireAuthorization`. |
+| `requireAuthorityOrGrant` | When a grant is presented | `Some grant` for a valid grant. Without a grant, `None` for the expected authority, and `grantRequiredFailure` for any other actor. |
 
 Use a check function to choose between candidate grants, then call the matching `require` function on the selected grant. An archived or unavailable grant aborts on fetch. The check functions do not return it as `Left`.
 
@@ -98,7 +93,7 @@ Every scope field must match exactly.
 
 ## Failure Statuses
 
-The `require` functions fail with `DA.Fail.failWithStatus`. The `check` functions return the same status as `Left`. The module exports each status. Match on the `errorId`, not on the message.
+The `require` functions fail with `DA.Fail.failWithStatus`. The `check` functions return the same status as `Left`. In Daml, inspect `FailureStatus.errorId`. For a Ledger API failure, check `ErrorInfo.reason = DAML_FAILURE` and `metadata.error_id`.
 
 | Status | `errorId` | Category | Metadata |
 | --- | --- | --- | --- |
@@ -109,16 +104,15 @@ The `require` functions fail with `DA.Fail.failWithStatus`. The `check` function
 | `expiredFailure` | `openzeppelin.com/scoped-authorization-grant-expired` | `FAILED_PRECONDITION` | `validUntil` |
 | `grantRequiredFailure` | `openzeppelin.com/scoped-authorization-grant-required` | `FAILED_PRECONDITION` | `expected`, `actual` |
 
-The checks run in the order of the table and stop at the first mismatch. `grantRequiredFailure` comes only from `requireAuthorityOrGrant`. `FailureStatus` is not serializable: to return a check result from a choice, map it to your own type.
+After a successful fetch, the first five checks run in the order of the table and stop at the first mismatch. `FailureStatus` is not serializable: to return a check result from a choice, map it to your own type.
 
 ## Security Considerations
 
-- **Bind the actor.** `Authorization` is input, not proof. The controller clause supplies the actor's authority, and the guard matches the grant's grantee to it.
 - **Committed path.** Keep the guard on the committed execution path. A caught exception can roll back a successful check.
 - **Ledger time.** The validity bounds use ledger time, which can differ from record time within the synchronizer tolerance. Allow a margin for real-world deadlines.
 - **Duplicates.** Each grant has its own contract ID and can authorize use. To offboard a grantee, revoke every applicable grant or increase the policy epoch.
 - **Usage records.** A direct `AuthorizationGrant_Use` exercise does not check the authority or the scope. Treat a use event as proof only when it comes from your guarded choice.
-- **Authority.** The authority can create grants directly, so it is trusted for every scope that it controls.
+- **Authority.** The authority can create grants directly, so it is trusted for every scope that it controls. A successful check does not let the caller sign other contracts as the grant issuer.
 
 ## Examples
 

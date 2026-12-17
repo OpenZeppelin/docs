@@ -2,8 +2,6 @@
 title: Library
 ---
 
-The library is a set of Daml packages in [`OpenZeppelin/canton-contracts`](https://github.com/OpenZeppelin/canton-contracts). Each package is one DAR. An application builds, uploads, and vets only the DARs that it uses.
-
 ## Packages
 
 | Component | Package | Public modules | Status |
@@ -22,22 +20,18 @@ The library is a set of Daml packages in [`OpenZeppelin/canton-contracts`](https
 | | `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` | Not released |
 | | `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` | Not released |
 
-A released package has a [GitHub Release](https://github.com/OpenZeppelin/canton-contracts/releases), a copy in [`dars/released/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/dars/released), and its package IDs in [`dars/manifest.yaml`](https://github.com/OpenZeppelin/canton-contracts/blob/main/dars/manifest.yaml). Build the other packages from source. [Get Started](/canton/get-started) shows both paths. The [audit report](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the three released token packages only.
+[Get the DARs or build from source](/canton/get-started). The [audit report](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the three released token packages only.
 
 ## Package Roles
-
-A component uses up to four package roles. Each role exists because of a Daml upgrade rule.
 
 | Role | Name | Contents | Upgrade rule |
 | --- | --- | --- | --- |
 | API | `openzeppelin-api-<component>-vN` | Interfaces, their views, and API types. Modules under `OpenZeppelin.Api`. | Frozen. Daml interfaces and exceptions cannot take a Smart Contract Upgrade (SCU). |
 | Types | `openzeppelin-<component>-types-vN` | The records that templates store. | SCU. A later version only appends `Optional` fields. |
-| Utils | `openzeppelin-<component>-utils` | Choice bodies and checks as functions. No templates, interfaces, exceptions, or serializable types. | SCU ignores the package. A consumer can move to any later version, use a fork, or drop it. |
+| Utils | `openzeppelin-<component>-utils` | Choice bodies and checks as functions. No templates, interfaces, exceptions, or serializable types. [Customize `HoldingOps` and `VaultPolicy`](/canton/library/hooks). | SCU ignores the package. A consumer can move to any later version, use a fork, or drop it. |
 | Templates | `openzeppelin-<component>-vN` | Ready-to-use templates that store the types and call the utils. | SCU. |
 
-An interface choice body calls a method of your template, and your method calls a utils function. A fix to a check is a new utils version. Your package receives the fix in its next SCU version. A check in a frozen interface body cannot be fixed.
-
-A component with templates and no interfaces ships one package, for example Scoped Authorization Grant.
+Keep checks in utils functions: an interface choice body calls a method of your template, and the method calls the utils function. To adopt a fix, rebuild your package against the new utils DAR and upgrade your package through SCU. SCU cannot change a frozen interface choice body.
 
 ## Versioning
 
@@ -60,8 +54,4 @@ The packages use no contract keys. The application that uses them must:
 - Select the canonical contract for each resource, for example the one `TokenRules` contract of an instrument.
 - Bind authority and state to that resource.
 - Disclose the contracts that other parties must read.
-- Review and vet its complete package closure.
-
-## Hooks
-
-The token utils and the vault utils take a record of rules from the deployer: `HoldingOps` and `VaultPolicy`. See [Hooks](/canton/library/hooks).
+- Review all package dependencies. Participant operators upload the DARs and vet the required package IDs.
