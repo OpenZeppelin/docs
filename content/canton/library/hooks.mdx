@@ -1,0 +1,83 @@
+---
+title: Hooks
+---
+
+A hook is a point in a utils function where a rule of the deployer runs. The function fixes the steps around the hook. The rule accepts by returning and refuses by failing, and a refusal fails the whole transaction. Two utils packages take hooks as a record of functions that you build in your choice body:
+
+| Record | Package | Hooks |
+| --- | --- | --- |
+| `HoldingOps h` | `openzeppelin-token-cip112-utils` | `fundHolding`, `deliverHolding`, `returnHolding`, `createHolding`, `withEventLog`, `eventObservers` |
+| `VaultPolicy` | `openzeppelin-async-vault-utils` | `authorizeDeposit`, `checkPrice`, `checkFills`, and the setting `maxBatchSize` |
+
+Both records hold functions, so a contract never stores them. A choice body builds the record from template fields each time it runs. To change a rule, change the fields that it reads, or release a new version of your package.
+
+## HoldingOps
+
+`HoldingOps h` tells the token workflows how to create and consume your holdings. `h` is your per-holding state, usually your holding template.
+
+| Operation | Runs on | Use it for |
+| --- | --- | --- |
+| `fundHolding` | Inputs of a transfer, an allocation, a burn, and a merge | Rules that limit new spending, for example a minimum holding age |
+| `deliverHolding` | Locked funding that an accept or a settlement pays out | Rules that a known party can lift without re-creating the locked holding |
+| `returnHolding` | Locked funding that a reject, withdraw, cancel, or expiry returns | Same as `deliverHolding` |
+| `createHolding` | Every new holding. It receives the states of the source holdings. | Template fields that must survive re-creation |
+| `withEventLog` | Every holdings-change event | The event log host |
+| `eventObservers` | Every holdings-change event of an account | Extra informees, for example an auditor |
+
+Start from `holdingOpsFor @YourHolding`, or from `defaultHoldingOps` of `openzeppelin-token-cip112-v1` if you keep `TokenHolding`. Then replace one operation with `with`:
+
+```daml
+import OpenZeppelin.Token.Cip112.Utils.Holding (HoldingOps (..), consumeByArchive)
+import OpenZeppelin.Token.Cip112.V1.Holding (TokenHolding, defaultHoldingOps)
+
+opsWithMinimumInput : Party -> HoldingOps TokenHolding
+opsWithMinimumInput admin = (defaultHoldingOps admin) with
+  fundHolding = \_context cid -> do
+    (v, h) <- consumeByArchive @TokenHolding cid
+    assertMsg "input holding is below the minimum" (v.amount >= 1.0)
+    pure (v, h)
+```
+
+Pass the record to the `*Impl` functions in your own rules, transfer-instruction, and allocation templates. The default templates of `openzeppelin-token-cip112-v1` always use `defaultHoldingOps`.
+
+Rules for the consumption operations:
+
+- Each operation must fail on a holding of another template, and otherwise archive it. Build it from `consumeByArchive @YourHolding`, or from a consuming choice that you reach through `fetchFromInterface @YourHolding`. A holding that stays active can be spent again.
+- A refusal in both `deliverHolding` and `returnHolding` keeps the funds locked until the lock expires.
+- Keep a restriction that must also hold while funds are locked, such as a compliance freeze, on a separate per-account contract. Read its ID from the `ChoiceContext` that each operation receives.
+- The operations cannot tell which rules contract a holding came from. A control that must also bind the admin needs a party that signs the holdings and the pending contracts.
+
+[`examples/token/token-cip112-custom`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/token/token-cip112-custom) uses all three consumption operations for an account freeze, and `eventObservers` for an auditor.
+
+## VaultPolicy
+
+`VaultPolicy` holds the decisions of an asynchronous vault.
+
+| Hook | Decides | Runs in | Receives | Default (`defaultVaultPolicy`) |
+| --- | --- | --- | --- | --- |
+| `authorizeDeposit` | Whether a deposit request opens | `requestDepositImpl`, after the terms are checked and before any allocation | The terms and `RequestArgs.vault` | Accepts every request |
+| `checkPrice` | Whether a batch settles at its price | `settleBatchImpl` and `settleTrackedBatchImpl`, before any request is priced | The state before the batch and the price | Accepts only the price that the state records |
+| `checkFills` | Whether a batch settles with its fills | `settleBatchImpl` and `settleTrackedBatchImpl`, after pricing and before any token moves | The state before the batch and the `SettledBatch` | Accepts every batch |
+
+`maxBatchSize` limits the number of requests in a batch. The default is `25`. Redemption requests pass through no hook, so a holder can always ask to redeem.
+
+Build the record from `defaultVaultPolicy` and replace the hooks that you need:
+
+```daml
+let policy = defaultVaultPolicy with
+      authorizeDeposit = \terms vaultArgs ->
+        checkDepositGate config gateCid terms vaultArgs
+      checkPrice = \_ price ->
+        either failWithStatus pure
+          (checkPriceWithin referencePrice maxDeviation price)
+      checkFills = \_ batch ->
+        when (sum (map (.assets) batch.redeemFills) > redeemLimit)
+          (failWithStatus eRedeemLimit)
+```
+
+A rule is a function or a contract:
+
+- **A function.** `checkPrice` and `checkFills` above are code of your package. They read template fields (`referencePrice`, `maxDeviation`, `redeemLimit`), so a choice that changes the fields changes the values. A new rule needs a new version of your package.
+- **A contract.** `checkDepositGate` exercises a contract that implements the `DepositGate` interface. The admin changes the rule by naming another contract, and your package stays the same. The gate runs with the authority of the vault's admin only, never with the requester's.
+
+[`examples/vault/async-vault-custom`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/vault/async-vault-custom) sets a rule for each hook: a smallest deposit, a price that never falls, and a limit on what one batch pays out to redemptions. [Async Vault](/canton/library/vault#hooks) shows the rules of the default templates.

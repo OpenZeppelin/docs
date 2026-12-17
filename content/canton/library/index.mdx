@@ -2,53 +2,66 @@
 title: Library
 ---
 
-The OpenZeppelin library for Canton brings the patterns of the OpenZeppelin Solidity contracts to Daml: scoped authorization, an emergency stop, and a standard token. Each package follows the Canton authorization and privacy model. Where Daml differs from the EVM, the package page explains the difference.
-
-<Callout type="warn">
-  No package has a release or an audit yet. The packages under
-  [`packages/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/packages)
-  are pre-release.
-</Callout>
+The library is a set of Daml packages in [`OpenZeppelin/canton-contracts`](https://github.com/OpenZeppelin/canton-contracts). Each package is one DAR. An application builds, uploads, and vets only the DARs that it uses.
 
 ## Packages
 
-| Component | Module | Solidity analogue | Status |
+| Component | Package | Public modules | Status |
 | --- | --- | --- | --- |
-| [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) | `OpenZeppelin.ScopedAuthorizationGrantV1` | `AccessControl` (no role hierarchy) | Pre-release |
-| [Pausable](/canton/library/pausable) | `OpenZeppelin.Api.PausableV1`, `OpenZeppelin.PausableV1` | `Pausable` | Pre-release |
-| [Token (CIP-0112)](/canton/library/token) | `OpenZeppelin.Token.Cip112.V1.*`, `OpenZeppelin.Token.Cip112.Utils.*`, `OpenZeppelin.Token.Cip112.TypesV1` | `ERC20` (partial) | Pre-release |
+| [Token (CIP-0112)](/canton/library/token) | `openzeppelin-token-cip112-types-v1` | `OpenZeppelin.Token.Cip112.TypesV1` | Released `1.0.0`, audited |
+| | `openzeppelin-token-cip112-utils` | `OpenZeppelin.Token.Cip112.Utils.*` | Released `1.0.0`, audited |
+| | `openzeppelin-token-cip112-v1` | `OpenZeppelin.Token.Cip112.V1.*` | Released `1.0.0`, audited |
+| [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) | `openzeppelin-scoped-authorization-grant-v1` | `OpenZeppelin.ScopedAuthorizationGrantV1` | Not released |
+| [Pausable](/canton/library/pausable) | `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` | Not released |
+| | `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` | Not released |
+| [Timelock](/canton/library/timelock) | `openzeppelin-api-timelock-v1` | `OpenZeppelin.Api.TimelockV1` | Not released |
+| | `openzeppelin-timelock-utils` | `OpenZeppelin.Timelock.Utils` | Not released |
+| [Async Vault](/canton/library/vault) | `openzeppelin-api-async-vault-v1` | `OpenZeppelin.Api.AsyncVaultV1` | Not released |
+| | `openzeppelin-async-vault-types-v1` | `OpenZeppelin.AsyncVault.TypesV1` | Not released |
+| | `openzeppelin-async-vault-utils` | `OpenZeppelin.AsyncVault.Utils.*` | Not released |
+| | `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` | Not released |
+| | `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` | Not released |
 
-## Design Rules
+A released package has a [GitHub Release](https://github.com/OpenZeppelin/canton-contracts/releases), a copy in [`dars/released/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/dars/released), and its package IDs in [`dars/manifest.yaml`](https://github.com/OpenZeppelin/canton-contracts/blob/main/dars/manifest.yaml). Build the other packages from source. [Get Started](/canton/get-started) shows both paths. The [audit report](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the three released token packages only.
 
-**One package, one DAR.** Daml has no inheritance. The unit of reuse is the DAR. Each component is a separate package, or a small set of packages, with no dependency on other components. Applications build, upload, and vet only the DARs they use.
+## Package Roles
 
-**Versioned names.** A package is named `openzeppelin-<component>-v1`, and its module is `OpenZeppelin.<Component>V1`. A compatible upgrade (a smart contract upgrade, or SCU) keeps the package name and increments the package version. A breaking change creates a new `-v2` package with a `V2` module.
+A component uses up to four package roles. Each role exists because of a Daml upgrade rule.
 
-**Interfaces in a separate package.** Daml cannot upgrade an interface. A component that defines Daml interfaces puts them in a frozen `openzeppelin-api-<component>-v1` package with modules under `OpenZeppelin.Api.<Component>V1`. The implementation package depends on it and can take SCU fixes. API packages depend only on other API packages. Pausable follows this model. A component with templates and no interfaces ships one package.
+| Role | Name | Contents | Upgrade rule |
+| --- | --- | --- | --- |
+| API | `openzeppelin-api-<component>-vN` | Interfaces, their views, and API types. Modules under `OpenZeppelin.Api`. | Frozen. Daml interfaces and exceptions cannot take a Smart Contract Upgrade (SCU). |
+| Types | `openzeppelin-<component>-types-vN` | The records that templates store. | SCU. A later version only appends `Optional` fields. |
+| Utils | `openzeppelin-<component>-utils` | Choice bodies and checks as functions. No templates, interfaces, exceptions, or serializable types. | SCU ignores the package. A consumer can move to any later version, use a fork, or drop it. |
+| Templates | `openzeppelin-<component>-vN` | Ready-to-use templates that store the types and call the utils. | SCU. |
 
-**Composition in the application.** Packages of different components do not depend on each other. Applications combine them directly or through interfaces.
+An interface choice body calls a method of your template, and your method calls a utils function. A fix to a check is a new utils version. Your package receives the fix in its next SCU version. A check in a frozen interface body cannot be fixed.
 
-**No Daml Script in production DARs.** The shipped packages do not depend on `daml-script`. Each package has its own `-test` package under `test/`. Test packages are never released or uploaded.
+A component with templates and no interfaces ships one package, for example Scoped Authorization Grant.
 
-**Public and internal modules.** The documented modules are the public API. Implementation modules use an `.Internal` suffix. This is a naming convention; the ledger does not enforce it.
+## Versioning
+
+- The `-vN` suffix counts breaking changes of the package. A breaking change creates a sibling `-v2` package with `V2` modules, so both generations can be active while consumers migrate.
+- The package `version` is semver. An SCU-compatible release keeps the package name and increments the version.
+- A utils package has no `-vN` suffix. It shows a breaking change with a new semver major version.
+- For a standard, the standard is part of the name: `openzeppelin-token-cip112-v1`. The `-v1` counts this package's breaking changes, not the standard's generation.
+
+## Dependency Rules
+
+- An implementation package does not depend on another component's implementation package. The exception is `openzeppelin-async-vault-permits-v1`, which depends on `openzeppelin-scoped-authorization-grant-v1`.
+- API packages depend only on other API packages.
+- Production DARs do not depend on `daml-script`. Tests are in separate packages under `test/` and are never released.
+- `.Internal` modules are implementation details. The ledger does not enforce this boundary.
 
 ## Application Responsibilities
 
-The packages are keyless: there are no contract keys and no global lookups. The application that uses a package must:
+The packages use no contract keys. The application that uses them must:
 
-- Select the canonical contract for each protected resource, for example the one `Treasury` contract that a grant scope names.
+- Select the canonical contract for each resource, for example the one `TokenRules` contract of an instrument.
 - Bind authority and state to that resource.
 - Disclose the contracts that other parties must read.
-- Review its complete dependency graph.
+- Review and vet its complete package closure.
 
-## Using the Library
+## Hooks
 
-Build the packages, add the DARs as `data-dependencies`, and import the modules:
-
-```daml
-import OpenZeppelin.Api.PausableV1 (Pausable, PausableView (..))
-import qualified OpenZeppelin.PausableV1 as Pausable
-import qualified OpenZeppelin.ScopedAuthorizationGrantV1 as SAG
-```
-
-See [Get Started](/canton/get-started) for the full setup, and [`examples/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples) for runnable projects.
+The token utils and the vault utils take a record of rules from the deployer: `HoldingOps` and `VaultPolicy`. See [Hooks](/canton/library/hooks).
