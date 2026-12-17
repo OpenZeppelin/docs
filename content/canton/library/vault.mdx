@@ -24,28 +24,28 @@ The packages are not released. [Build them from source](/canton/get-started#buil
 | Operator | Settles batches at a price within the band, records the reserves, rejects requests, and drops expired requests. The other settlement executor. |
 | Share instrument's admin | Signs the ledger, so that a batch can issue and burn shares. |
 | Custodian's account parties | Sign the ledger, so that a batch can move the pool. |
-| Requester | The account owner and any distinct provider authorize its requests and cancellations. |
+| Requester | The account owner and any distinct provider authorize its requests and cancellations. The custodian cannot be a requester. |
 
 The ledger has one signatory only when both instrument admins and all custodian account parties are the same party. If the admin also acts as operator, one party controls settlement.
 
 ## Lifecycle
 
-- **Request.** The requester exercises `Vault_RequestDeposit` or `Vault_RequestRedeem` with the `Vault` and the allocation factories disclosed. Before submission, verify the factory IDs against the registries. The choice escrows the funds in a Token Standard allocation on the requester's own holdings, and creates a second allocation that receives the proceeds.
+- **Request.** The requester exercises `Vault_RequestDeposit` or `Vault_RequestRedeem` with the `Vault` and the allocation factories disclosed. Before submission, verify the factory IDs against the registries. The choice escrows the funds in a Token Standard V2 allocation on the requester's own holdings, and creates a second allocation that receives the proceeds.
 - **Settle.** The operator exercises `VaultLedger_SettleBatch` with one price and the requests. Disclose to the operator both registries' factories, the funding holdings, and the locked holdings of each escrow. With a tracked pool, pass `poolHoldingCids = []`. If one request fails, the entire batch fails.
 - **End a request.** The requester cancels with `DepositRequest_Cancel` or `RedeemRequest_Cancel` while both allocations remain active. The operator rejects with `DepositRequest_Reject` or `RedeemRequest_Reject`. Both choices require active allocations and return the escrow in the same transaction. After a direct withdrawal of one allocation, withdraw the remaining allocation on its registry. From the deadline, the operator drops a request with `DepositRequest_Expire` or `RedeemRequest_Expire`, which returns nothing: the requester withdraws the allocations on their registries.
 - **Reserves.** The operator records the custodian's holdings as reserves with `VaultLedger_RecordReserves`. With `VaultLedger_TrackPool`, the admin makes the ledger name the pool holdings, and each batch is funded from them only.
-- **Batch limit.** Set `VaultLedger.maxBatchSize` to a positive integer with `VaultLedger_SetMaxBatchSize`. This value replaces the `defaultVaultPolicy` limit of `25`.
 - **Registry change.** When a registry replaces a factory contract, all ledger signatories exercise `VaultLedger_SetRegistries`, and the admin replaces the `Vault`.
 
 ## Hooks
 
-| Hook | Rule of `openzeppelin-async-vault-v1` | How to change it |
+| `VaultPolicy` field | Rule of `openzeppelin-async-vault-v1` | How to change it |
 | --- | --- | --- |
 | `authorizeDeposit` | Asks the `depositGate`, or accepts every request if the `Vault` names no gate | Archive the `Vault` and create one that names another gate |
 | `checkPrice` | Accepts a price up to `maxDeviation` above or below `referencePrice` | `VaultLedger_SetPriceBand` |
 | `checkFills` | Accepts every batch | Own your templates, as `examples/vault/async-vault-custom` does |
+| `maxBatchSize` | Accepts at most `VaultLedger.maxBatchSize` requests in a batch | `VaultLedger_SetMaxBatchSize` with a positive integer |
 
-[Customize vault rules](/canton/library/hooks#vaultpolicy).
+[Customize `VaultPolicy`](/canton/library/hooks#vaultpolicy).
 
 ## Deposit Permits
 

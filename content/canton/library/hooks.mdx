@@ -8,7 +8,7 @@ A hook is a function in a record that a utils function calls at a fixed step. Bo
 
 `HoldingOps h` of `openzeppelin-token-cip112-utils` tells the token workflows how to create and consume your holdings. `h` is your per-holding state, usually your holding template.
 
-| Operation | Runs on | Use it for |
+| Hook | Runs on | Use it for |
 | --- | --- | --- |
 | `fundHolding` | Transfer, allocation, and burn inputs, and the additional inputs of a merge | Rules that limit new spending, for example a minimum holding age |
 | `deliverHolding` | Locked funding that an accept or a settlement pays out | Rules that a known party can lift without re-creating the locked holding |
@@ -17,7 +17,7 @@ A hook is a function in a record that a utils function calls at a fixed step. Bo
 | `withEventLog` | Every holdings-change event | The event log host |
 | `eventObservers` | Every holdings-change event of an account | Additional observers, such as an auditor. A participant must host each of them and vet the required packages, or every workflow of the account fails. |
 
-For a custom holding, call `holdingOpsFor @YourHolding createHolding withEventLog eventObservers`. For `TokenHolding`, use `defaultHoldingOps admin`. Replace an operation with `with`:
+For a custom holding, call `holdingOpsFor @YourHolding createHolding withEventLog eventObservers`. For `TokenHolding`, use `defaultHoldingOps admin`. Replace a hook with `with`:
 
 ```daml
 module MyApp.HoldingPolicy where
@@ -35,17 +35,17 @@ opsWithMinimumInput admin = (defaultHoldingOps admin) with
 
 Pass the record to the `*Impl` functions in your own rules, transfer-instruction, and allocation templates. The default templates of `openzeppelin-token-cip112-v1` always use `defaultHoldingOps`.
 
-- Each consumption operation must fail on a holding of another template, and otherwise archive it. Build it from `consumeByArchive @YourHolding`, or from a consuming choice that you reach through `fetchFromInterface @YourHolding`. A holding that stays active can be spent again.
+- Each consumption hook (`fundHolding`, `deliverHolding`, `returnHolding`) must fail on a holding of another template, and otherwise archive it. Build it from `consumeByArchive @YourHolding`, or from a consuming choice that you reach through `fetchFromInterface @YourHolding`. A holding that stays active can be spent again.
 - A refusal in both `deliverHolding` and `returnHolding` keeps the funds locked until the lock expires.
 - Keep a restriction that must also hold while funds are locked, such as a compliance freeze, on one active policy contract for each admin and account. Require its ID in the `ChoiceContext`. Check its template, signatories, admin, and account, and refuse a missing or incorrect entry. In `settleBatchImpl`, use the `select` argument to forward to each allocation only the entries of its authorizer.
-- Check the exercised holding in your owner unlock, merge, and split choices. These choices do not call a consumption operation on that holding.
-- The operations cannot tell which rules contract a holding came from. A control that must also bind the admin needs a party that signs the holdings and the pending contracts.
+- Check the exercised holding in your owner unlock, merge, and split choices. These choices do not call a consumption hook on that holding.
+- The hooks cannot tell which rules contract a holding came from. A control that must also bind the admin needs a party that signs the holdings and the pending contracts.
 
-[`examples/token/token-cip112-custom`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/token/token-cip112-custom) uses all three consumption operations for an account freeze, and `eventObservers` for an auditor. It builds the token packages from source, not from release `1.0.0`.
+[`examples/token/token-cip112-custom`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/token/token-cip112-custom) uses the three consumption hooks for an account freeze, and `eventObservers` for an auditor. It [does not build against release `1.0.0`](/canton/library/token#examples-and-tests).
 
 ## VaultPolicy
 
-`VaultPolicy` of `openzeppelin-async-vault-utils` holds the decisions of an asynchronous vault. Each rule accepts by returning and refuses by failing. A refusal fails the whole transaction.
+`VaultPolicy` of `openzeppelin-async-vault-utils` holds the decisions of an asynchronous vault. Each hook accepts by returning and refuses by failing. A refusal fails the whole transaction.
 
 | Hook | Decides | Runs in | Receives | Default (`defaultVaultPolicy`) |
 | --- | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ Pass the record to the `*Impl` functions in your own rules, transfer-instruction
 | `checkPrice` | Whether a batch settles at its price | `settleBatchImpl` and `settleTrackedBatchImpl`, before any request is priced | The state before the batch and the price | Accepts only the price that the state records |
 | `checkFills` | Whether a batch settles with its fills | `settleBatchImpl` and `settleTrackedBatchImpl`, after pricing and before any token moves | The state before the batch and the `SettledBatch` | Accepts every batch |
 
-`maxBatchSize` limits the number of requests in a batch. Redemptions skip `authorizeDeposit`. The custodian cannot request a redemption.
+The record also holds `maxBatchSize`, the maximum number of requests in a batch (`25` in `defaultVaultPolicy`). Redemptions skip `authorizeDeposit`.
 
 ```daml
 module MyApp.Policy where
@@ -80,7 +80,6 @@ policyFor config gateCid referencePrice maxDeviation redeemLimit eRedeemLimit =
         (failWithStatus eRedeemLimit)
 ```
 
-- **A function rule** (`checkPrice`, `checkFills`) is code of your package. A new rule needs a new version of your package.
-- **A contract rule** (`checkDepositGate`) exercises `DepositGate_Check` on a contract that implements `DepositGate`, under the control of the vault's admin. The admin changes the rule by naming another contract. Read the gate ID from the vault contract, not from the requester. The gate method uses the authority of the admin and of the gate's signatories. It cannot act for the requester.
+With `checkDepositGate`, `authorizeDeposit` exercises `DepositGate_Check` on a contract that implements `DepositGate`, under the control of the vault's admin. The admin changes the rule by naming another contract. Read the gate ID from the vault contract, not from the requester. The gate method uses the authority of the admin and of the gate's signatories. It cannot act for the requester.
 
-[Custom vault example](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/vault/async-vault-custom) | [Default vault rules](/canton/library/vault#hooks)
+[Custom vault example](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/vault/async-vault-custom) | [Hooks of the default vault templates](/canton/library/vault#hooks)

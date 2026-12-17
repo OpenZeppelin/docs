@@ -2,7 +2,7 @@
 title: Integration
 ---
 
-## Use the client SDK
+## Use the Client SDK
 
 The private package [`@canton-dex/client`](https://github.com/OpenZeppelin/canton-dex/tree/main/app/client) is unavailable on npm. Import it from a package in the `app/` npm workspace. Build the client from `app/` with Node.js 26, npm, and Make.
 
@@ -18,7 +18,7 @@ The client calls `loadAccessToken` for each request and sends the current access
 | Browser | `/api` through the [front-end's Vite proxy](https://github.com/OpenZeppelin/canton-dex/blob/main/app/frontend/vite.config.ts). Use a same-origin proxy because the backend sends no CORS headers. |
 | Node.js on the host | `http://localhost:18080` |
 
-### Calculate a swap quote
+### Calculate a Swap Quote
 
 Use `client.pools.listPools()` to select a pool with `hasPoolAccess: true` and `paused: false`. Pass `amountIn` as positive decimal text and `toleranceBps` as an integer from 0 to 5,000 basis points.
 
@@ -58,7 +58,7 @@ The [backend](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/s
 
 For deposits and withdrawals, use the prefix `/v1/deposit-requests` or `/v1/withdrawal-requests`. Call `POST /quote`, then `PUT /:requestId/prepare` with the reviewed quote. After submission, check the result with `GET /:requestId`. The operator can list requests with `GET` on either prefix or on `/v1/swap-requests`.
 
-## Connect a CIP-0103 wallet
+## Connect a CIP-0103 Wallet
 
 Import the wallet functions from [`@canton-dex/client/wallets`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/index.ts).
 
@@ -67,7 +67,7 @@ Import the wallet functions from [`@canton-dex/client/wallets`](https://github.c
 3. In a click handler, call `await connection.connectCip103(gatewayUrl)`. The picker supports browser extensions and Wallet Gateway. LocalNet uses `http://localhost:3030/api/v0/dapp`.
 4. Check `connection.getSnapshot()` for `cip103Wallet` or `error`.
 
-## Submit a request
+## Submit a Request
 
 Generate a UUID for each request. For swaps, call `client.swaps.loadSwapAuthorization(poolId)` and save the result as `authorization`. Use `authorization.command.grantContractId` as `grantCid`.
 
@@ -76,7 +76,7 @@ Generate a UUID for each request. For swaps, call `client.swaps.loadSwapAuthoriz
 | CIP-0103 | The wallet submits directly to Canton. Pass the authorization and reviewed terms to [`approveCip103Swap`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts). For liquidity, pass the preparation and reviewed quote to [`approveCip103LiquidityRequest`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts). |
 | MetaMask Canton Snap | The backend prepares the transaction, the Snap signs it, and the backend submits it. Use `PUT /:requestId/prepare` and `POST /:requestId/submit` under the liquidity prefix or `/v1/swap-requests`. For swaps, include `grantCid` in the preparation body and the submission query. |
 
-## Check a request
+## Check a Request
 
 After a lost response, reuse the request ID.
 
@@ -91,10 +91,10 @@ A `confirmed` swap means that the backend found both allocations. To verify sett
 
 After expiry, call `client.swaps.loadSwapRecovery(inputAllocation, leg)` and [`approveCip103SwapRecovery`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts) for each outstanding CIP-0103 swap allocation. Set `leg` to `input` or `output`.
 
-## Custody, compliance, and risk management
+## Custody, Compliance, and Risk Management
 
 The operator supplies the external compliance and risk systems.
 
-- **Custody.** Keep signing keys in the wallet. Verify the party, grant, input holdings, limits, and deadline before approval. Support [withdrawal of expired allocations](/canton/dex/flows#cancellation-and-recovery) even when the operator stops settlement.
+- **Custody.** Keep signing keys in the wallet. Verify the party, grant, input holdings, limits, and deadline before approval. Support the [withdrawal of expired allocations](/canton/dex/flows#cancellation-and-recovery) even when the operator stops settlement.
 - **Compliance.** LocalNet accepts [simulated document metadata](https://github.com/OpenZeppelin/canton-dex/blob/main/app/shared/src/api/onboarding.ts). Connect your KYC and KYB systems to [onboarding review](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/onboarding/workflow.ts). Screen parties before quotes and [settlement](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/settlements/settlement-engine.ts). Keep decisions off the ledger. The [Daml contracts](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Tokens.daml) support the `Screening` cancellation reason. The backend API does not expose it.
-- **Risk management.** Check freeze and seizure rules at each registry and transfer rules at the LP token registry. Monitor deadlines, skipped requests, and reserve holdings. Check receipts against signed limits. Use `client.admin.pausePool(poolId)` and `client.admin.resumePool(poolId)` to control settlement.
+- **Risk management.** Check freeze and seizure rules at each registry and transfer rules at the LP token registry. Monitor deadlines, skipped requests, and reserve holdings. Check receipts against signed limits. To [pause settlement](/canton/dex/flows#pause-and-resume), use `client.admin.pausePool(poolId)` and `client.admin.resumePool(poolId)`.

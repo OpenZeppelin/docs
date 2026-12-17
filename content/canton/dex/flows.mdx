@@ -6,11 +6,11 @@ title: Flows
 
 1. The operator reviews the trader's application off the ledger and selects the pools that the trader can use.
 2. The trader registers a party with a wallet signature or links a party through a [CIP-0103 wallet](/canton/dex/integration#connect-a-cip-0103-wallet).
-3. After party verification, the operator exercises `VenueDelegation_GrantPoolAccess` for each approved pool. The decentralized venue validation party (`dvv`) signs each `PoolAccess`. The trader observes it.
+3. After party verification, the operator exercises `VenueDelegation_GrantPoolAccess` for each approved pool. `dvv` signs each `PoolAccess` grant. The trader observes it.
 
 Request and settlement choices check the grant against `PoolConfig`. To revoke access, the operator exercises `VenueDelegation_RevokePoolAccess` with the current configuration for each grant the trader holds for that pool.
 
-## Pool creation
+## Pool Creation
 
 Each seed amount must be positive and below `10^14`. The product of the two amounts must be below `10^18`. For a larger pool, start with a smaller seed and add liquidity through deposits.
 
@@ -19,23 +19,23 @@ Each seed amount must be positive and below `10^14`. The product of the two amou
 3. The operator exercises `PoolFactory_ProposePool`. The factory checks the instruments, token precisions, fee, and seed allocations.
 4. Before the deadline, `dvv` exercises `PoolProposal_Accept`. One transaction settles the seed and creates `Pool`, `PoolConfig`, the funded `PoolState`, and a `LiquidityReceipt`.
 
-The seed ratio sets the initial price. The pool rounds `sqrt(baseAmount × quoteAmount)` down to ten decimal places to set `lockedSupply`. These shares count toward the liquidity provider (LP) token supply. The pool never mints them, so nobody can redeem them.
+The seed ratio sets the initial price. The pool rounds `sqrt(baseAmount × quoteAmount)` down to ten decimal places to set `lockedSupply`. These shares count toward the LP token supply. The pool never mints them, so nobody can redeem them.
 
 If `dvv` exercises `PoolProposal_Reject` or the operator exercises `PoolProposal_Withdraw`, the seed stays locked. After the deadline, the provider exercises `Allocation_Withdraw` at each registry.
 
-## Request and settlement choices
+## Request and Settlement Choices
 
 The trader must differ from `dvv` and the operator. Use one available holding per input token, a nonempty `requestId`, and a future `settlementDeadline`.
 
 The operator settles each request type through the matching [`VenueDelegation_Settle*` choice](/canton/dex/architecture#venue-delegation).
 
-### Liquidity deposit
+### Liquidity Deposit
 
 1. The trader exercises `PoolAccess_RequestLiquidityDeposit` to lock `maxBaseAmount` and `maxQuoteAmount`. A third allocation authorizes receipt of at least `minLpOut` LP tokens.
 2. `VenueDelegation_SettleDeposits` calls `Pool_SettleDeposits`. The quote-to-base reserve ratio must fall between `minRatio` and `maxRatio`.
 3. The pool calculates how many shares each budget buys and takes the smaller result. It rounds shares down and token charges up. Settlement refunds unused funds, mints LP tokens, and creates a `LiquidityReceipt`.
 
-### Liquidity withdrawal
+### Liquidity Withdrawal
 
 1. The trader exercises `PoolAccess_RequestLiquidityWithdrawal` to lock `lpAmount` for burning and authorize receipt of both reserve tokens.
 2. `VenueDelegation_SettleWithdrawals` calls `Pool_SettleWithdrawals`. The pool skips withdrawals above `lpTokenSupply - lockedSupply`.
@@ -47,7 +47,7 @@ The operator settles each request type through the matching [`VenueDelegation_Se
 2. The operator supplies `amountOut` to `VenueDelegation_SettleSwaps`, which calls `Pool_SettleSwaps`. The output must be positive, match the token's precision, and meet `minOut`. It cannot exceed the [constant-product output](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Math.daml) after the input fee.
 3. Settlement transfers the full input and the output together and creates a `SwapReceipt`. The LP supply stays constant.
 
-## Cancellation and recovery
+## Cancellation and Recovery
 
 The operator exercises `VenueDelegation_CancelRequest` with the settlement ID, allocation IDs, and a reason. This choice calls `Pool_CancelRequest`, which exercises `Allocation_Cancel` with `dvv` as executor. The registry returns locked funds to the trader.
 
@@ -55,8 +55,8 @@ Use only the allocation IDs that the request choice returns. Cancel both swap al
 
 After the deadline, the trader can exercise `Allocation_Withdraw` on each active allocation at its registry without a grant or the operator.
 
-## Pause and resume
+## Pause and Resume
 
-The operator calls `POST /v1/admin/pools/pause` with the pool ID. Until `POST /v1/admin/pools/resume`, the [backend](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/venue/workflow.ts) blocks new quotes, initial preparations, settlements, and fund returns.
+The operator pauses and resumes a pool through the [backend API](/canton/dex/integration#backend-api). While the pool is paused, the [backend](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/venue/workflow.ts) blocks new quotes, initial preparations, settlements, and fund returns.
 
 Only the backend enforces the pause. It continues to record requests from the ledger. A settlement in progress can finish. Traders can still withdraw expired allocations.

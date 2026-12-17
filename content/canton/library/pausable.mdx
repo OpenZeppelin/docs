@@ -2,20 +2,16 @@
 title: Pausable
 ---
 
-Pausable is an emergency stop. Your template holds a `paused` flag and implements the `Pausable` interface. Gated choices call `whenNotPaused this` and refuse to run while the flag is set.
+Pausable is an emergency stop. Your template holds a `paused` flag and implements the `Pausable` interface. Gated choices call `whenNotPaused this` and refuse to run while the flag is set. `Pausable` exposes only a view, so define the pause and unpause choices on your template.
 
 ## Packages
 
-| Package | Module | Contents | Status |
-| --- | --- | --- | --- |
-| `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` | The `Pausable` interface and `PausableView`. Frozen. | Not released |
-| `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` | The guards and the failure statuses. Depends on the API package. | Not released |
+| Package | Module | Contents |
+| --- | --- | --- |
+| `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` | The `Pausable` interface and `PausableView`. Frozen. |
+| `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` | The guards and the failure statuses. Depends on the API package. |
 
-[Build both from source](/canton/get-started#build-the-other-packages-from-source).
-
-## The Flag Is on Your Template
-
-A guard reads the flag from the contract that the choice runs on, so the caller cannot substitute a different switch. `Pausable` exposes only a view. Define the pause and unpause choices on your template.
+The packages are not released. [Build them from source](/canton/get-started#build-the-other-packages-from-source).
 
 ## Usage
 
@@ -65,15 +61,13 @@ Make the flip choices consuming, or call `archive self`, so that one contract st
 
 ## Functions
 
-All functions take any template that implements `Pausable`.
-
 - **`whenNotPaused : HasToInterface t Pausable => t -> Update ()`**: fails with `enforcedPauseFailure` if the contract is paused.
 - **`whenPaused : HasToInterface t Pausable => t -> Update ()`**: fails with `expectedPauseFailure` if the contract is not paused. Use it in the unpause choice and in choices that run only during an incident, such as an emergency drain.
 - **`isPaused : HasToInterface t Pausable => t -> Bool`**: returns the flag, for a choice that branches instead of failing.
 
 ## Failure Statuses
 
-Each guard fails with a `FailureStatus` of category `FAILED_PRECONDITION`. In Daml, inspect `FailureStatus.errorId`. For a Ledger API failure, check `ErrorInfo.reason = DAML_FAILURE` and `metadata.error_id`.
+Each guard fails with a [`FailureStatus`](/canton/library#failure-statuses) of category `FAILED_PRECONDITION`.
 
 | Status | `errorId` | Message |
 | --- | --- | --- |
@@ -145,12 +139,11 @@ A submission that selects the unguarded old version can bypass the pause. The ol
 - **One guard per choice.** A choice is gated only if it calls the guard. Keep each choice's controller. The guard checks only the flag.
 - **Signatories bypass the flip choice.** The template's `Archive` has no guard. Its signatories can archive a paused contract and create it again with any flag value, without your pause authority checks. Make every signatory part of your pause authority, or trust it with the flag.
 - **Pass `this`.** Do not guard with a `Pausable` fetched from a contract ID that the caller supplies. The caller can present an unpaused contract, and the gated choice runs.
-- **Origination control.** A pause stops new exercises of gated choices. It does not affect committed transactions.
 - **CIP-0112 fields.** `PausableView` carries only `paused`. A registry that serves CIP-0112 `reason` and `until` keeps them as its own template fields.
 
 ## Upgrades
 
-- A fix to `openzeppelin-pausable-utils` reaches your contracts in your next SCU version, built against the new DAR. A submission that selects your old version still runs the old guard, so unvet the old version. Each `errorId` stays the same across versions.
+- A fix to `openzeppelin-pausable-utils` reaches your contracts only in your [next SCU version](/canton/library#package-roles). A submission that selects your old version still runs the old guard, so unvet the old version.
 - SCU cannot remove an interface instance. To remove an instance, migrate the contracts to another template outside SCU. Copy the pause flag during the migration.
 
 ## Examples
@@ -159,7 +152,6 @@ A submission that selects the unguarded old version can bypass the pause. The ol
 | --- | --- |
 | [`examples/pausable/vault`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/vault) | A gated withdrawal, an emergency drain gated with `whenPaused`, and an ungated redeem that the owner can use while paused. |
 | [`examples/pausable/registry`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/registry) | A registry that records a pause reason and deadline in the same `create` as the flip, for CIP-0112 metadata. |
-| [`examples/pausable/retrofit-v1-0`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-0), [`retrofit-v1-1`](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-1) | The SCU retrofit above. |
 
 From the repository root, after the two Pausable packages build:
 
