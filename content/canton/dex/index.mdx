@@ -1,39 +1,32 @@
 ---
 title: Overview
-description: Explore the parties, trust model, and source code of the Privacy-Preserving DEX on Canton.
 ---
 
-The [Privacy-Preserving DEX](https://github.com/OpenZeppelin/canton-dex) is a complete reference implementation of a permissioned spot exchange on Canton. Each pool holds a base token and a quote token. A constant-product automated market maker prices swaps from the two reserves (`x × y = k`). Swap fees stay in the pool.
-
-[Run the DEX locally](/canton/dex/run-locally) to trade synthetic assets or provide liquidity.
+The [Privacy-Preserving DEX](https://github.com/OpenZeppelin/canton-dex) is a complete reference implementation of a permissioned spot exchange on Canton. Each pool uses its base and quote reserves to price swaps with the constant-product formula (`x × y = k`). Swap fees stay in the pool.
 
 ## Parties and trust
 
-| Party | Authority |
+| Role | Responsibilities |
 | --- | --- |
-| Trader | Signs the input amount, minimum output, and settlement deadline. Only the trader can request a swap through their pool access grant. |
-| Liquidity provider | Uses the trader party to deposit both tokens. Receives liquidity provider (LP) tokens that represent a share of both reserves. |
-| Venue operator (`venueOperator`) | Approves traders, grants pool access, orders requests, and submits settlements through a revocable delegation. |
+| Trader | Controls the swap, deposit, and withdrawal choices on their pool access grant. Signs each request's amounts, limits, and settlement deadline. |
+| Liquidity provider | A trader who deposits both tokens and receives liquidity provider (LP) tokens that represent a share of both reserves. |
+| Venue operator (`venueOperator`) | Approves traders, grants pool access, and submits settlements through a revocable delegation. |
 | Decentralized venue validation party (`dvv`) | Owns the reserves, administers the LP token registry, signs the delegation, and acts as the allocation executor. |
-| Instrument registrar | Administers the registry for a traded token. Its rules govern holdings, allocations, and settlement. |
+| Instrument registrar | Sets the rules for holdings, allocations, and settlement at a traded token's registry. |
 
-The operator controls when requests settle. The operator never takes custody of the trader's input. After the deadline, the trader can withdraw an unsettled allocation directly at its registry. Redemption of LP tokens still requires the operator.
+The operator decides when to settle, orders requests in each batch, and sets each swap's output. The pool accepts positive outputs at the token's precision from the trader's signed `minOut` up to the constant-product output after fees. A higher slippage tolerance can lower `minOut`.
 
-In the [reference architecture](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/dex.md), a consortium hosts `dvv` on several participant nodes. More than one node must confirm its transactions. The consortium must restrict use of the external signing keys to approved administrative actions. The LocalNet demo hosts the DEX parties on one participant.
+The operator never takes custody of the trader's input. After the deadline, the trader can withdraw unsettled allocations directly at the registry. LP token redemption requires the operator.
+
+In the [reference architecture](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/dex.md), a consortium hosts `dvv` on several participant nodes. More than one node must confirm its transactions. The consortium must restrict the external signing keys to approved administrative actions. LocalNet hosts the DEX parties on one participant.
 
 ## Components
 
-| Source in [OpenZeppelin/canton-dex](https://github.com/OpenZeppelin/canton-dex) | Purpose |
+| Source | Purpose |
 | --- | --- |
-| [Daml contracts](https://github.com/OpenZeppelin/canton-dex/tree/main/app/contracts) | Define pools, access grants, and settlement choices. The contracts use Daml SDK 3.7.1. |
+| [Daml contracts](https://github.com/OpenZeppelin/canton-dex/tree/main/app/contracts) | Define pools, access grants, and settlement choices. |
 | [Fastify backend](https://github.com/OpenZeppelin/canton-dex/tree/main/app/backend) | Serves pool data, records requests from the ledger, and submits batches. |
 | [TypeScript client SDK](https://github.com/OpenZeppelin/canton-dex/tree/main/app/client) | Calls the backend, calculates swap quotes, and connects wallets. |
 | [React front-end](https://github.com/OpenZeppelin/canton-dex/tree/main/app/frontend) | Provides the trader and operator interfaces. |
 | [LocalNet](https://github.com/OpenZeppelin/canton-dex/tree/main/app/docker/modules) | Runs Canton, Splice, PostgreSQL, Keycloak, and the application with Docker Compose. |
 | [End-to-end tests](https://github.com/OpenZeppelin/canton-dex/tree/main/app/e2e) | Check application results against ledger transactions. |
-
-## Developer guides
-
-- [Architecture](/canton/dex/architecture) covers delegation, settlement, and disclosure.
-- See [Flows](/canton/dex/flows) for the choices and controllers for each operation.
-- See [Integration](/canton/dex/integration) to connect an application or wallet.

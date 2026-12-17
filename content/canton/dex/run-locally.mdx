@@ -1,34 +1,30 @@
 ---
 title: Run Locally
-description: Start the Canton DEX on LocalNet, open the React front-end, and run the Daml and end-to-end tests.
 ---
 
 ## Prerequisites
 
 | Task | Install on the host |
 | --- | --- |
-| Start the stack | Docker Engine 25 or later, Docker Compose 2.20.2 or later, Make, and Bash |
+| Clone the repository and start LocalNet | Git, Docker Engine 25 or later, Docker Compose 2.20.2 or later, Make, and Bash |
 | Run the Daml tests | Make, Bash, `tar`, Node.js 26, JDK 21, DPM 1.1.0 or later, and Daml SDK 3.7.1 |
-| Run the end-to-end tests | The Docker tools above, Node.js 26, and npm |
-
-The contract build uses Node.js to [generate package IDs](https://github.com/OpenZeppelin/canton-dex/blob/main/app/scripts/build-contracts.sh). Docker builds the contracts inside a container when you start the stack.
+| Run the end-to-end tests | The LocalNet prerequisites, Node.js 26, and npm |
 
 ## Start LocalNet
 
-Run these commands from the root of [OpenZeppelin/canton-dex](https://github.com/OpenZeppelin/canton-dex). Run all subsequent commands from `app/`.
-
 ```sh
-cd app
+git clone https://github.com/OpenZeppelin/canton-dex.git
+cd canton-dex/app
 make docker-run
 ```
 
-Wait for the command to print the service URLs. Open the [DEX front-end](http://localhost:5180). The [Docker configuration](https://github.com/OpenZeppelin/canton-dex/tree/main/app/docker/modules/stack) starts the backend, front-end, Wallet Gateway, and LocalNet.
+Run all later commands from `app/`.
 
 <Callout type="warn">
-  LocalNet uses public development credentials and synthetic assets. Use these credentials only on LocalNet.
+  LocalNet uses synthetic assets and public credentials. Use these credentials only on LocalNet.
 </Callout>
 
-Select **Sign in** and use a demo account.
+When Make prints the service URLs, open the [DEX front-end](http://localhost:5180). Select **Sign in** and use a demo account.
 
 | Role | Username | Password |
 | --- | --- | --- |
@@ -39,7 +35,7 @@ Select **Pools**. Check that the [demo pools](https://github.com/OpenZeppelin/ca
 
 ## Run the Daml tests
 
-The [contract tests](https://github.com/OpenZeppelin/canton-dex/tree/main/app/contracts/tests) do not require a running stack. The target builds the DARs and runs the Daml Script tests for the DEX and the test-token faucet.
+The [DEX and faucet tests](https://github.com/OpenZeppelin/canton-dex/blob/main/app/scripts/test-contracts.sh) run without LocalNet.
 
 ```sh
 make test-contracts
@@ -47,16 +43,14 @@ make test-contracts
 
 ## Run the end-to-end tests
 
-Keep the full stack from `make docker-run` running. Check that `keycloak.localhost` resolves to the local host. The [end-to-end tests](https://github.com/OpenZeppelin/canton-dex/tree/main/app/e2e) sign in through Keycloak and restart the backend container during the recovery test.
+Keep the full stack from `make docker-run` running. Check that `keycloak.localhost` resolves to the local host. The [backend restart test](https://github.com/OpenZeppelin/canton-dex/blob/main/app/e2e/settlement-restart.e2e.test.ts) restarts the container to check that the backend keeps queued requests.
 
 ```sh
 npm ci
 make test-e2e
 ```
 
-## Stop the stack
-
-Stop the services and keep the Docker volumes.
+## Stop the stack and keep the Docker volumes
 
 ```sh
 make docker-stop
