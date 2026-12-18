@@ -12,6 +12,7 @@ import {
 	AnnotationDotsIcon,
 	ArbitrumIcon,
 	CantonHomeIcon,
+	ContractsLibraryAltIcon,
 	ContractsLibraryIcon,
 	ContractsMcpIcon,
 	ContractsUpgradesIcon,
@@ -67,7 +68,7 @@ export default function HomePage() {
 					/>
 
 					{/* Supporting Cards */}
-					<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+					<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
 						<FeatureCard
 							href="/upgrades-plugins"
 							icon={<ContractsUpgradesIcon className="h-6 w-6 sm:h-8 sm:w-8" />}
@@ -87,7 +88,15 @@ export default function HomePage() {
 							icon={<ContractsMcpIcon className="h-6 w-6 sm:h-8 sm:w-8" />}
 							title="Contracts MCP"
 							description="Write secure smart contracts that follow OpenZeppelin standards with your favorite AI assistant."
-							className="sm:col-span-2 lg:col-span-1"
+						/>
+
+						<FeatureCard
+							href="/tools/skills"
+							icon={
+								<ContractsLibraryAltIcon className="h-6 w-6 sm:h-8 sm:w-8" />
+							}
+							title="Skills"
+							description="Teach your AI coding agent to set up, build with, and upgrade OpenZeppelin libraries the way our docs recommend."
 						/>
 					</div>
 
