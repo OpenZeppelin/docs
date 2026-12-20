@@ -1,0 +1,93 @@
+---
+title: Scoped Authorization Grant
+---
+
+An `AuthorizationGrant` lets a grantee reuse a permission wherever the authority and scope match.
+
+`openzeppelin-scoped-authorization-grant-v1` exports `OpenZeppelin.ScopedAuthorizationGrantV1` and depends only on `daml-prim` and `daml-stdlib`. The package is not released. [Build it from source](/canton/get-started#build-the-other-packages-from-source).
+
+## Types
+
+| Type | Fields |
+| --- | --- |
+| `AuthorizationScope` | `namespace`, `resourceType`, `resourceId`, `permission`, `policyEpoch`, `resourceInstanceCid : Optional (ContractId ())` |
+| `AuthorizationGrant` | `authority`, `grantee`, `scope`, optional `validFrom` (inclusive) and `validUntil` (exclusive) |
+| `Authorization` | Caller input (`actor`, `grantCid`) |
+| `AuthorizationRequirement` | Trusted policy (`expectedAuthority`, `expectedScope`) |
+
+## The Grant
+
+The `authority` signs and the `grantee` observes. Creation requires `policyEpoch >= 0`, and `validFrom < validUntil` when both ledger-time bounds are set.
+
+- `AuthorizationGrant_Use` lets the grantee record use within the validity window without consuming the grant.
+- `AuthorizationGrant_Revoke` (authority) and `AuthorizationGrant_Renounce` (grantee) archive the grant. Expiry leaves it active.
+
+## Guarding a Choice
+
+Make `authorization.actor` the controller. The guard matches the actor to the grantee. Derive the requirement from trusted contract state. Never accept the caller's requirements. Run the guard before the protected operation.
+
+```daml
+module MyApp.Access where
+
+import DA.Functor (void)
+import qualified OpenZeppelin.ScopedAuthorizationGrantV1 as SAG
+
+template Resource
+  with
+    administrator : Party
+    requiredScope : SAG.AuthorizationScope
+  where
+    signatory administrator
+
+    nonconsuming choice ProtectedOperation : ()
+      with authorization : SAG.Authorization
+      controller authorization.actor
+      do
+        let requirement = SAG.AuthorizationRequirement with
+              expectedAuthority = administrator
+              expectedScope = requiredScope
+        void $ SAG.requireAuthorization authorization requirement
+```
+
+If the grantee is not a stakeholder, a stakeholder must disclose the protected contract to the grantee. The grant authority's participant must be online to confirm each grant use. Choose an authority that already signs the protected contract when possible.
+
+## Typed Policies
+
+Implement `HasAuthorizationPolicy` beside the resource template. It maps a resource, its contract ID, and a permission to a requirement. Pass `this` and `self`, or fetched state with its ID. Select the permission in code, never from caller input.
+
+[`LicenseRegistry`](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/licensing-app-v1/daml/Example/LicensingV1.daml) uses the same [policy](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/licensing-app-v1/daml/Example/LicensingV1/Policy.daml) for issuance and enforcement.
+
+- Derive the requirement with `SAG.authorizationRequirement this self Policy.IssueLicense`.
+- Guard with `void $ SAG.requirePermission this self Policy.IssueLicense authorization`.
+
+## Functions
+
+- `checkAuthorization` and its typed equivalent `checkPermission` return `Right grant` or `Left FailureStatus` without recording use. Fetching archived or unavailable grants aborts the transaction.
+- Call `requireAuthorization` or its typed equivalent `requirePermission` on the selected grant. Both validate it, exercise `AuthorizationGrant_Use`, and return it.
+- `requireAuthorityOrGrant` calls `requireAuthorization` for any presented grant and returns `Some grant`. Without one, the expected authority receives `None`. Other actors trigger `grantRequiredFailure`.
+
+Use `requireAuthorityOrGrant` when an interface choice receives the grant in a Splice `ChoiceContext`. Every implementation of that choice must call a guard. Otherwise any party can exercise it.
+
+## Scope and Resource Identity
+
+Match every field exactly. `resourceInstanceCid = None` permits successors. `resourceInstanceCid = Some (coerceContractId cid)` binds one contract ID. The guard compares IDs without fetching the resource. The ID alone gives no read access.
+
+## Failure Statuses
+
+After a successful fetch, the checks compare authority, grantee, scope, `validFrom`, and `validUntil` in order. They stop at the first mismatch. The `require` functions raise [failure statuses](/canton/library#failure-statuses) with `DA.Fail.failWithStatus`. To return a check result from a choice, convert `FailureStatus` to a serializable type.
+
+See the [error IDs, categories, and metadata](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/access/scoped-authorization-grant-v1/README.md#validation-results).
+
+## Security Considerations
+
+- Keep the guard on the execution path that commits. A caught exception can roll back a successful check.
+- The validity bounds use ledger time, which can differ from record time by the synchronizer tolerance. Add a margin to real-world deadlines.
+- To remove access, revoke every applicable grant or increase the expected `policyEpoch`. Reusing an epoch can reactivate grants.
+- Treat a use event as proof only when your guarded choice exercises `AuthorizationGrant_Use`. A direct exercise checks neither authority nor scope.
+- The authority can issue grants directly, so trust it for every scope that it controls. Validation cannot authorize the caller to sign other contracts as the authority.
+
+## Examples
+
+- [Licensing](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/licensing-app-v1) lets appointed operators issue licenses.
+- [Treasury](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/treasury-rbac-v1) separates proposer, approver, and executor duties. Each role has its own permission and authority.
+- [Async Vault](/canton/library/vault) grants validators permission to issue deposit permits.

@@ -1,0 +1,78 @@
+---
+title: Token (CIP-0112)
+---
+
+Use the supplied Token Standard V2 ([CIP-0112](https://github.com/canton-foundation/cips)) registry or reuse its choice bodies in your templates.
+
+## Releases
+
+The [audit](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the `daml/` sources of these releases. [Verify and add the token and Splice DARs](/canton/get-started#use-the-released-token-dars).
+
+| Package | Release | Main package ID |
+| --- | --- | --- |
+| `openzeppelin-token-cip112-types-v1` | [`1.0.0`](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-types-v1-1.0.0) | `923866790336cc906f50e3d86619cfd8c92348274e5d933cf332ce495206140b` |
+| `openzeppelin-token-cip112-utils` | [`1.0.0`](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-utils-1.0.0) | `ece867eb8d8fd008785846070635c8872e66f7081a98b1aaa8ea1208c13c7dc8` |
+| `openzeppelin-token-cip112-v1` | [`1.0.0`](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-v1-1.0.0) | `331e8880206d7ee2173b1cd39f3f5b85ef0a23976888bcbaefaa91e147adc9bd` |
+
+## Packages
+
+The modules use the `OpenZeppelin.Token.Cip112` namespace.
+
+- `TypesV1` defines `RegistryConfig` (`admin`, `maxTTL`, `lockGrace`), `TransferInstructionState`, and `AllocationState`.
+- `Utils` supplies `*Impl` functions and `HoldingOps` in `.Holding`, `.Transfer`, `.Allocation`, and `.Registry`.
+- `V1` supplies templates that implement the `Splice.Api.Token.*V2` interfaces.
+
+## Templates
+
+| Module | Template | Purpose |
+| --- | --- | --- |
+| `.Holding` | `TokenHolding` | Supports locks, unlocks, `TokenHolding_Merge`, and `TokenHolding_Split`. |
+| `.Transfer` | `TokenTransferInstruction` | Records a pending transfer. |
+| `.Allocation` | `TokenAllocation` | The factory locks the net debit and any reserve for settlement. |
+| `.Registry` | `TokenRules` | Provides transfer, allocation, and settlement factories, mint offers, `TokenRules_ExpireTransferInstructions`, and `TokenRules_ExpireAllocations`. |
+| `.Base` | `TokenEventLog` | Hosts holdings-change events. |
+
+## Lifecycle
+
+- **Transfer.** When the receiver's account parties also authorize the transfer, it completes immediately. They see the sender's inputs and change. To hide the sender's balance, use one holding of the exact amount or a two-step transfer. The receiver must accept a pending instruction before `executeBefore`. Rejection and withdrawal have no deadline.
+- **Mint.** The admin calls `TokenRules_OfferMint` to offer tokens from `cip-112/mint` without locking funds. The receiver accepts or rejects. Mint allocations issue tokens at settlement without locked funding.
+- **Burn.** Transfer to `cip-112/burn`. The admin accepts or rejects. The holder and admin together can burn in one step.
+- **Settle.** Use `SettlementFactory_SettleBatch` before any allocation reaches `expiresAt`. Exact cover requires a sending and a receiving allocation of equal amounts for each leg. Direct `Allocation_Settle` by the admin and executors bypasses this check and can create or destroy value.
+- **Iterate.** Set `nextIterationFunding` only for trusted executors. They can add legs against reserves and incoming credits and reserve funds for a successor. Limit renewals with a settlement deadline.
+- **Expire.** From `expiresAt`, the admin can exercise `TokenTransferInstruction_Expire`. For allocations, use `Allocation_Cancel` with `actors = [admin]`. Omit `expire-lock` or set `AV_Bool True` to return funding. Use `AV_Bool False` only after `lockExpiresAt` and after verifying that all locked holdings are inactive. It ends the contract without releasing funds.
+- **Unlock.** After `lockExpiresAt` (`expiresAt` plus `lockGrace`), account parties can use `TokenHolding_OwnerUnlock`. The admin can use `TokenHolding_AdminUnlock`.
+
+## Disclosure and Contract Selection
+
+Choose one `TokenRules` per registry configuration. Disclose it on every factory submission. Co-sign one-step burns only on your own `TokenRules`.
+
+Select `TokenTransferInstruction` and `TokenAllocation` by template before exercising interface choices. Disclose `transfer.inputHoldingCids` for acceptance or rejection and each allocation's `holdingCids` for settlement or cancellation.
+
+## Use Your Own Templates
+
+Keep the types, utils, and Splice DARs. Include the templates DAR if you use any supplied template. Pass [`HoldingOps`](/canton/library/hooks#holdingops) to the utils functions.
+
+- Pin `settleBatchImpl` and `expireAllocationsImpl` to your allocation template. Allow admin settlement only through `settleBatchImpl`.
+- Create mint instructions only with `offerMintImpl` under sole admin control.
+- Make unlock, merge, and split choices consuming to prevent duplication.
+- Factory rules apply only at creation. Repeat applicable checks on acceptance and settlement. Merge and split bypass the registry.
+
+See the [utils README](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/token/token-cip112-utils/README.md#trust-boundary).
+
+## Security Considerations
+
+- Vet only trusted packages. Choice bodies use the actor's authority.
+- The admin and account parties sign holdings. A distinct provider must authorize every owner action.
+- Set `maxTTL` for the longest workflow. Allow enough `lockGrace` for admin expiry. Set it above twice the synchronizer's ledger-time tolerance. Keep `lockExpiresAt` below `maxTime` so owners can unlock funds. If a counterparty's participant unvets packages, a transfer can lock funds for up to `maxTTL` plus `lockGrace`.
+- Withdraw the pending instruction on every retry, preferably in the replacement transaction, to prevent duplicate payments.
+- Derive movements only from `inputHoldingCids` and `outputHoldingCids`. Submitters supply `transferLegSides` and `meta`.
+
+[Security requirements](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/token/token-cip112-v1/README.md#security-caveats) | [Integration guide](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/token/token-cip112-v1/integration-guide.md)
+
+## V1 Compatibility
+
+V1 tools cannot see V2 tokens. Add V1 interface instances to the same templates with the `...V1...DefaultImplUsingV2` helpers in `splice-token-standard-utils`.
+
+## Examples and Tests
+
+The [trading test](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/token/token-cip112-trading-test), [custom registry](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/token/token-cip112-custom), and [`scripts/check-sandbox.sh`](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/token/token-cip112-v1/README.md#sandbox-validation) build from source (`0.1.0`). The custom registry cannot build against `1.0.0`. It imports `OpenZeppelin.Token.Cip112.Utils.Failures`, which only the source package provides. Its error IDs start with `openzeppelin.com/token-cip112-`.
