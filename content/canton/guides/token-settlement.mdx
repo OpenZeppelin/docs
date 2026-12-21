@@ -1,0 +1,355 @@
+---
+title: Build a Token Settlement Workflow
+description: Follow a guided walkthrough of the trading example to fund allocations, settle an atomic exchange, and inspect the resulting holdings.
+---
+
+Token settlement coordinates an exchange so that its asset movements succeed or fail together. Two independent transfers do not provide that guarantee. This workflow separates each trader's authorization and funding from the transaction that delivers both assets.
+
+Each trader creates an **allocation** that records authorization to send one asset and receive the other. The allocation locks the outgoing funding while the exchange collects the complementary authorizations. A holding records tokens owned by an account; an allocation records how reserved funding may participate in the settlement.
+
+## How the Trade Settles
+
+Alice wants to deliver 10 TOK only as part of the agreed exchange for 40 USDX. Bob needs the corresponding assurance for his USDX.
+
+Once both allocations exist, the exchange submits them with the two transfer legs to the settlement factory. The factory requires authorization for both the sending and receiving side of every leg. When settlement succeeds, both assets move in one transaction; a failed batch delivers neither. Creating an allocation alone does not complete the trade or guarantee that the exchange will submit it.
+
+This tutorial follows the `demoDvpSettlement` script in [Trading.daml](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml). You will trace its allocation and settlement choices, run the complete example package, and inspect the resulting holdings.
+
+Both instruments use one OpenZeppelin registry and one admin. This example does not establish a settlement path across different admins or implement a DEX.
+
+The example follows that sequence: agree on the legs, allocate each trader's funding, then settle and inspect the resulting holdings. You will also examine a failed attempt that supplies only Alice's allocation. A separate script introduces [iterated settlement](#explore-iterated-settlement) as an optional continuation with broader executor authority.
+
+## Prepare the Example
+
+<Callout title="Before You Start">
+
+- **Daml knowledge:** parties, templates, choices and Daml Script. For the token component's contracts and responsibilities, see [Token Standard V2](/canton/library/token).
+- **Toolchain:** JDK 21 or later and DPM with Daml SDK 3.5.8, from the [Get Started prerequisites](/canton/get-started#prerequisites). The packages target Daml-LF 2.1.
+- **Dependencies:** The [trading example’s manifest](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-trading-test/daml.yaml) uses the `0.1.0` token packages built from source. It also lists `daml-script` and the vendor DARs. You can skip the application and sandbox setup in Get Started.
+- **Starting state:** each script in the package starts with a fresh in-process ledger. Holdings from another script or tutorial are not inputs to this trade.
+
+</Callout>
+
+Reuse your `canton-contracts` clone from [Get Started](/canton/get-started#use-the-released-token-dars). If you don’t have one yet, run the following command.
+
+```bash
+git clone https://github.com/OpenZeppelin/canton-contracts.git
+```
+
+In `canton-contracts/`, open <span className="wrap-anywhere">`examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml`</span>. The excerpts below are reading aids from that complete file, not standalone scripts.
+
+From the `canton-contracts/` root, [build and test the trading example](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-trading-test/README.md#build-and-run).
+
+```bash
+DAML_PACKAGE=examples/token/token-cip112-trading-test dpm build
+DAML_PACKAGE=examples/token/token-cip112-trading-test dpm test --all
+```
+
+The test command runs all scripts in the package.
+
+**Checkpoint.** Look for `demoDvpSettlement: ok, 5 active contracts, 10 transactions.` A pass means the Alice-only settlement failed as required and the final amount assertions held; [Verify Amounts and Spendability Separately](#verify-amounts-and-spendability-separately) shows how to inspect the locks and archived contracts behind it.
+
+The token implementation packages use `v1` in their names, but their token interfaces implement Token Standard V2. These version labels refer to different things.
+
+## Identify the Parties and Contracts
+
+The script’s `setup` helper creates four parties:
+
+| Party | Responsibility |
+|---|---|
+| `admin` | Signs `TokenRules`, co-signs holdings and allocations, and supplies contract disclosures |
+| `alice` | Authorizes sending TOK and receiving USDX |
+| `bob` | Authorizes receiving TOK and sending USDX |
+| `exchange` | Submits the settlement as the agreed executor |
+
+Alice and Bob use `basicAccount`. If your application uses an account with a distinct provider, its submissions must include all required OpenZeppelin account parties. Copying the example’s single-party actor lists would not supply that authority.
+
+An **allocation** records an account’s authorization and holds its locked net funding. It is distinct from an **allocation request**, an application’s invitation to create an allocation, and an **allocation instruction**, a pending contract that the standard factory can identify in a `Pending` result.
+
+The supplied factory creates allocations synchronously and returns `Completed`. This script creates them directly, without allocation request contracts.
+
+The fixture uses these values:
+
+| Setting | Value |
+|---|---|
+| Ledger time | 1 January 2026, 00:10 |
+| `requestedAt` | 1 January 2026, 00:00 |
+| Settlement deadline | 1 January 2026, 00:20 |
+| Registry `maxTTL` | 90 days |
+| Registry `lockGrace` | 1 hour |
+| Settlement executors | `[exchange]` |
+| Settlement ID | `"trade-1"` |
+| Settlement `cid` | `None` |
+| Settlement metadata | Empty |
+
+The `mint` helper submits a mint offer as the admin, then accepts it in a separate submission as the receiver. `demoDvpSettlement` starts Alice with 15 TOK and Bob with 50 USDX.
+
+## Agree on Both Sides of the Trade
+
+Find the leg and specification definitions in `demoDvpSettlement`:
+
+```daml title="Trading.daml"
+  let legTok = mkLeg "leg-tok" alice bob "TOK" 10.0
+      legUsd = mkLeg "leg-usd" bob alice "USDX" 40.0
+      aliceSpec = mkSpec app alice [senderSide legTok, receiverSide legUsd] None
+      bobSpec = mkSpec app bob [receiverSide legTok, senderSide legUsd] None
+```
+
+A transfer leg describes the amount, instrument, sender, and receiver. A transfer leg side records an account’s authorization for its role in that leg.
+
+| Transfer Leg | Alice’s Allocation | Bob’s Allocation |
+|---|---|---|
+| `leg-tok`: 10 TOK from Alice to Bob | Sender side | Receiver side |
+| `leg-usd`: 40 USDX from Bob to Alice | Receiver side | Sender side |
+
+Alice authorizes sending TOK and receiving USDX in the same allocation. Bob authorizes the complementary sides. Receiving therefore remains part of the authorization model: an account that only receives still authorizes its receiver sides, even when it needs no input funding.
+
+Read `mkSpec` alongside these definitions. It supplies the registry admin, the trader’s basic account, `settlementDeadline = Some t2`, and `committed = False`. The final `None` in each call sets `nextIterationFunding` to `None`, making these ordinary, non-iterated allocations.
+
+Before following the submission, identify the four required sides in the table. The settlement factory will require exact coverage of both sides of both legs.
+
+## Authorize and Fund Each Allocation
+
+The script submits each trader’s allocation separately:
+
+```daml title="Trading.daml"
+  aliceAllocCid <- allocate app alice aliceSpec [aliceTok]
+  bobAllocCid <- allocate app bob bobSpec [bobUsd]
+```
+
+Follow `allocate` into `allocateCmd` to see the factory choice beneath the helper:
+
+```daml title="Trading.daml"
+allocateCmd App{..} trader spec inputs =
+  exerciseCmd (toInterfaceContractId @AllocationInstructionV2.AllocationFactory rulesCid)
+    AllocationInstructionV2.AllocationFactory_Allocate with
+      settlement
+      allocation = spec
+      requestedAt = t0
+      inputHoldingCids = inputs
+      extraArgs = emptyExtraArgs
+      actors = [trader]
+```
+
+`allocate` submits this command as the trader and attaches `rulesDisclosure`. The factory checks the account authority, admin, specification, timing, and input holdings. It consumes the inputs, locks the required net debit and any reserve, and returns excess funding as unlocked change.
+
+For this trade, the expected holdings progression is:
+
+| Account and Instrument | Before Allocation | After Allocation | After Settlement |
+|---|---|---|---|
+| Alice, TOK | 15 unlocked | 10 locked and 5 unlocked change | 5 unlocked |
+| Alice, USDX | None | None | 40 unlocked |
+| Bob, TOK | None | None | 10 unlocked |
+| Bob, USDX | 50 unlocked | 40 locked and 10 unlocked change | 10 unlocked |
+
+Funding is calculated per instrument. Alice’s incoming USDX does not fund her outgoing TOK.
+
+Before calling `completedCid`, read `result.authorizerChangeCids` alongside `result.output` on the [allocation instruction result](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Allocation.daml#L293-L331). Alice gets 5 TOK in change and Bob gets 10 USDX. The helper extracts only `allocationCid` from `AllocationInstructionResult_Completed`.
+
+Disclose the locked holdings in the allocation’s `holdingCids`. Funding already consumed `aliceTok` and `bobUsd`.
+
+The table’s intermediate lock and change state follows the factory’s behavior. The script asserts only the final amounts.
+
+## Supply the Current Funding Disclosures
+
+The exchange observes the allocations. That role alone does not make their locked holdings visible to it. The admin is the only lock holder; the account parties and admin can see the locked holdings.
+
+Read `settlementDisclosures`:
+
+```daml title="Trading.daml"
+settlementDisclosures App{..} finalizedAllocs = do
+  holdingCids <- forA finalizedAllocs $ \f -> do
+    Some v <- queryInterfaceContractId admin f.allocationCid
+    pure v.holdingCids
+  funding <- forA (concat holdingCids) $ \cid -> do
+    Some d <- queryDisclosure admin (fromInterfaceContractId @TokenHolding cid)
+    pure d
+  pure (rulesDisclosure :: funding)
+```
+
+The helper reads each allocation as the admin, obtains disclosures for its current funding, and adds the rules disclosure. The exchange attaches the returned disclosures to its submission.
+
+This privileged helper stands in for a registry service. An application must provide that service and restrict funding disclosures to the relevant recipients. Disclosed holdings reveal account, amount, and lock information.
+
+Disclosure supplies contract data and read access. It does not grant executor signing authority. The exchange still submits under its own authority as an executor named by the settlement.
+
+Applications must also select trusted templates and package IDs and the intended rules contract. An interface view’s labels do not establish that a contract belongs to the trusted registry. See the integration guide’s [topology requirements](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#topology) and Canton’s [explicit contract disclosure documentation](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure).
+
+## Submit the Atomic Batch
+
+The first settlement attempt deliberately omits Bob’s allocation:
+
+```daml title="Trading.daml"
+  aliceOnly <- settlementDisclosures app [nonIteratedAllocation aliceAllocCid]
+  submitMustFail (actAs exchange <> discloseMany aliceOnly)
+    (settleBatchCmd app [legTok, legUsd] [nonIteratedAllocation aliceAllocCid])
+```
+
+Alice’s allocation authorizes only two of the four required sides. It cannot authorize Bob’s sending or receiving. `submitMustFail` requires this submission to fail; it does not assert a particular error message.
+
+The script then supplies both allocations:
+
+```daml title="Trading.daml"
+  _ <- settleBatch app [legTok, legUsd]
+    (map nonIteratedAllocation [aliceAllocCid, bobAllocCid])
+```
+
+`nonIteratedAllocation` wraps each allocation ID with empty extra transfer leg sides and `nextIterationFunding = None`.
+
+Follow `settleBatch` to `settleBatchCmd`:
+
+```daml title="Trading.daml"
+settleBatchCmd App{..} legs finalizedAllocs =
+  exerciseCmd (toInterfaceContractId @AllocationV2.SettlementFactory rulesCid)
+    AllocationV2.SettlementFactory_SettleBatch with
+      settlement
+      transferLegs = legs
+      allocations = finalizedAllocs
+      actors = [exchange]
+      extraArgs = emptyExtraArgs
+```
+
+`settleBatch` submits as the exchange with the rules and current funding disclosures. `TokenRules` selects the concrete `TokenAllocation` implementation. The factory validates the settlement, admin, actors, and exact sender-side and receiver-side coverage of every leg before settling the allocations.
+
+The factory supplies the required authority for the underlying allocation choices inside this transaction. Use this factory path for the example. Directly co-signing `Allocation_Settle` as the admin has a different validation boundary and does not replace the batch’s exact-cover check.
+
+The failed Alice-only submission changes no ledger state. The following complete batch consumes both allocations and their locked funding in one transaction.
+
+## Verify Amounts and Spendability Separately
+
+The final assertions in `demoDvpSettlement` are:
+
+```daml title="Trading.daml"
+  balanceOf alice "TOK" >>= (=== [5.0])
+  balanceOf alice "USDX" >>= (=== [40.0])
+  balanceOf bob "TOK" >>= (=== [10.0])
+  balanceOf bob "USDX" >>= (=== [10.0])
+```
+
+After running the package, check the result for `demoDvpSettlement`. A passing result means the missing-authorization submission failed and these final amount assertions passed. The script prints no balances; the values above are its assertions.
+
+`balanceOf` includes locked holdings. Amounts alone therefore do not establish spendability or the complete contract lifecycle. Inspect the script results and transaction views, or the corresponding application reads, to check:
+
+1. The original 15 TOK and 50 USDX input holding IDs are archived after allocation.
+2. Each allocation names its newly locked funding.
+3. Successful settlement archives both allocations and that locked funding.
+4. The remaining change and new payout holdings have `lock = None`.
+
+### Inspect Settlement From the Terminal
+
+From the `canton-contracts/` root, rerun just this script and save both reports.
+
+```bash
+DAML_PACKAGE=examples/token/token-cip112-trading-test dpm test \
+  --test-pattern demoDvpSettlement \
+  --table-output dvp-holdings \
+  --transactions-output dvp-transactions
+```
+
+Open these files under `examples/token/token-cip112-trading-test/`.
+
+- **Holdings.** In `dvp-holdings/table-demoDvpSettlement.html`, find the active `TokenHolding` rows. Alice has 5 TOK and 40 USDX. Bob has 10 TOK and 10 USDX. Each row shows `none` under `holding.lock`.
+- **Transactions.** In `dvp-transactions/transaction-demoDvpSettlement.html`, match each allocation’s `state.lockedHoldingCids` to the funding IDs. Trace the original inputs, locked holdings and allocations to their archive events. Compare IDs within the same run. Equal amounts can belong to different contracts.
+
+In [VS Code](https://docs.canton.network/appdev/modules/m3-testing#run-a-script-in-vs-code), you can instead open **Script results** above `demoDvpSettlement` in `Trading.daml`. Enable **Show archived** and use **Show transaction view**. This runs the script on a fresh ledger.
+
+### Track the Payouts in Your Application
+
+Save the [batch result](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Allocation.daml#L378-L421). The demo discards it. Read `allocationSettleResults` in input order.
+
+- Read `authorizerHoldingCids` on each result. Alice receives 40 USDX and Bob receives 10 TOK.
+- In each `AllocationResult_Settled` output, `nextIterationAllocationCid = None` means there’s no successor.
+
+The allocation’s `holdingCids` identify the earlier locked inputs.
+
+Verify movement against `inputHoldingCids` and `outputHoldingCids` in each [`EventLog_HoldingsChange`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Holding.daml#L470-L475). Callers can supply leg IDs and metadata.
+
+## Handle Deadlines and Recovery
+
+This fixture settles at ledger time 00:10. Both allocations have `expiresAt` and `settlementDeadline` at 00:20.
+
+| Boundary | Consequence |
+|---|---|
+| Before 00:20 | Settlement may proceed if the other conditions hold |
+| At 00:20 | Settlement fails |
+| After 00:20 | Settlement remains unavailable |
+| Lock expiry at 01:20 | Funding recovery has a separate lock-expiry path |
+
+Settlement must be strictly before both `expiresAt` and any settlement deadline. The factory rejects a deadline later than `requestedAt + maxTTL`. It sets `expiresAt` to the accepted deadline or, if omitted, to `requestedAt + maxTTL`. The funding lock lasts for an additional `lockGrace`.
+
+Time passing does not submit a transaction or return funds automatically. Choose the recovery path according to the current contracts:
+
+- **The authorizer wants to exit.** These allocations are uncommitted, so the authorizer can withdraw them. A committed allocation requires a deadline strictly before the standard’s `maxTime` timestamp and allows authorizer withdrawal only strictly after that deadline.
+- **The executor abandons the trade.** Executor cancellation can return funding while the required funding contracts, disclosures, and participants remain available.
+- **The workflow has expired.** The admin has a separate expiry and cleanup path. Its behavior depends on whether funding is still locked or has already been recovered.
+- **An observer is no longer hosted or its participant no longer vets the packages.** Choices on the pending allocation can be blocked. After lock expiry, owner unlock can recover funding, but still depends on the required account parties and admin participants.
+
+Commitment restricts withdrawal; it does not guarantee settlement progress. Use the integration guide’s [expiry and cleanup instructions](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#expiry-and-cleanup) for the exact choices and cleanup flags.
+
+If a submission’s outcome is uncertain, reconcile it before creating another allocation. The settlement ID does not prevent duplicates. Reusing consumed inputs fails, but selecting other holdings can lock funding again for the same trade. Follow [Retrying an allocation](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#retrying-an-allocation), including command deduplication and transaction-history checks.
+
+## Explore Iterated Settlement
+
+`demoIteratedSettlement` is a separate script with a fresh fixture. It starts Alice with 100 TOK and carries no holdings or allocation IDs over from `demoDvpSettlement`.
+
+Its initial allocations contain no transfer leg sides:
+
+```daml title="Trading.daml"
+  aliceDep <- allocate app alice (mkSpec app alice [] (reserveTok 100.0)) [aliceInput]
+  -- Bob reserves nothing and only receives fills.
+  bobDep <- allocate app bob (mkSpec app bob [] (Some TextMap.empty)) []
+```
+
+Alice reserves 100 TOK. Bob uses `Some TextMap.empty` to enable iteration without funding. A zero-valued reserve entry would be invalid.
+
+Enable `nextIterationFunding` only if you trust the executor with **both reserves and incoming credits**. Bob starts with no reserve, yet the executor can keep his incoming 30 TOK in a successor allocation instead of paying him immediately. The executor can also add legs against Alice’s reserve to any account that allocates to receive them. The new sides must be valid, the batch must cover each leg exactly, and each instrument’s net debit must be funded.
+
+The script exercises these rounds:
+
+| Attempt | Transfer Leg | Requested Successor Reserves | Expected Result |
+|---|---|---|---|
+| Over-reserved first fill | Alice sends Bob 30 TOK | Alice: 80 TOK; Bob: none | Fails because Alice has only 70 TOK remaining |
+| Valid first fill | Alice sends Bob 30 TOK | Alice: 70 TOK; Bob: 30 TOK | Creates both successor allocations |
+| Final fill | Bob sends Alice 5 TOK | Both `None` | Ends both chains and releases 75 TOK to Alice and 25 TOK to Bob |
+
+The valid first fill captures replacement IDs:
+
+```daml title="Trading.daml"
+  [Some aliceDep2, Some bobDep2] <- mapA settledNext r1.allocationSettleResults
+```
+
+Use those successor IDs for the next batch and read their `holdingCids` again before obtaining disclosures. A successor retains the root identity, settlement, account, commitment, and deadline. Its iteration count increments, its authorized sides are cleared, and its reserve and locked funding IDs are replaced.
+
+This example keeps the fixed 00:20 deadline, so the successors still expire at 00:20. Without a deadline, successive iterations can extend expiry.
+
+The second fill uses the successor IDs and requests no further reserves:
+
+```daml title="Trading.daml"
+  let fill2 = mkLeg "fill-2" bob alice "TOK" 5.0
+  r2 <- settleBatch app [fill2]
+    [ finalized aliceDep2 [receiverSide fill2] None
+    , finalized bobDep2 [senderSide fill2] None ]
+  [None, None] <- mapA settledNext r2.allocationSettleResults
+  balanceOf alice "TOK" >>= (=== [75.0])
+  balanceOf bob "TOK" >>= (=== [25.0])
+```
+
+The `None` results assert that neither allocation has a successor. As with the ordinary trade, inspect the final holdings’ locks separately from their amounts.
+
+The factory requires a nonempty batch, so an empty-leg settlement is not an exit mechanism. An authorizer can instead withdraw the current uncommitted successor. Executor discretion and participant availability remain relevant while the reserve is locked.
+
+Each successful fill is its own atomic transaction. Failure of a later batch does not undo an earlier completed fill.
+
+## Connect the Workflow to an Application
+
+The example provides the ledger interaction through its helpers. An application must additionally supply trade formation and coordination, trusted contract selection, factory discovery, recipient-scoped funding disclosures, executor operation, submission recovery, and holdings reconciliation.
+
+Use the [integration guide](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md) to design those services. Its topology, retry, and cleanup requirements apply beyond the successful trade. This single-admin example does not establish cross-admin compatibility, external-leg safety, or guaranteed settlement progress.
+
+## Next Steps
+
+<Cards>
+  <Card title="Connect a Token Application to a Wallet" href="/canton/guides/connect-token-application">Build the registry responses, recipient-scoped funding disclosures and allocation requests that replace this example's privileged helpers.</Card>
+  <Card title="Security and Audit Coverage" href="/canton/security">Review the responsibilities your integration owns, including contract selection and restricting funding disclosures to receiver account parties and settlement executors.</Card>
+  <Card title="Token Templates" href="/canton/library/token#templates">Find the allocation and settlement factories on `TokenRules` and the authorization and locked holding IDs recorded by `TokenAllocation`.</Card>
+</Cards>
