@@ -1,0 +1,71 @@
+---
+title: Versions, Compatibility and Upgrades
+---
+
+OpenZeppelin Contracts for Canton releases each production package independently. Each release has its own DAR, package identity and release tag. Select the components your application needs, then review their dependencies and upgrade constraints. Source-tree categories such as `token/` and `security/` do not define a shared release or compatibility boundary. [Package boundaries](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/ARCHITECTURE.md#package-boundaries)
+
+## Version Identifiers
+
+| Identifier | Example | Meaning |
+|---|---|---|
+| Package generation | `openzeppelin-token-cip112-v1` | The package's contract-model generation. |
+| Package version | `1.0.0` | A release within the named package. |
+| Standard generation | Token Standard V2 | The external interfaces the component implements. |
+| Daml SDK | `3.5.8` | The SDK version the packages are built with. |
+| Daml-LF target | `2.1` | The Daml-LF version the packages compile to. |
+
+The token package's `-v1` suffix counts its own breaking changes. Its public modules use `OpenZeppelin.Token.Cip112.V1`, while its templates implement Token Standard V2. SDK and LF values describe the build baseline; participant and network compatibility must be assessed for the deployment. [Naming rules](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/ARCHITECTURE.md#naming-and-public-modules), [build requirements](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/README.md#requirements)
+
+## Release Artifacts and Package Identity
+
+The token release comprises three independently versioned packages:
+
+| Package | Release |
+|---|---|
+| `openzeppelin-token-cip112-types-v1` | [1.0.0](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-types-v1-1.0.0) |
+| `openzeppelin-token-cip112-utils` | [1.0.0](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-utils-1.0.0) |
+| `openzeppelin-token-cip112-v1` | [1.0.0](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-v1-1.0.0) |
+
+Release tags follow `<package-name>-<package-version>`. Published DARs are retained under `dars/released/` as immutable baselines. The [DAR manifest](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/dars/manifest.yaml) records their canonical release URLs and identities.
+
+Use the manifest fields for distinct checks:
+
+- `sha256` identifies the DAR file bytes.
+- `main-package-id` identifies its main Daml package.
+- `package-ids` records its complete transitive package-ID closure for dependency review and participant vetting.
+- `source` and `license` record provenance and licensing.
+
+The manifest does not install, upload or vet packages. Operators review the exact package IDs their deployment needs; vetting behavior depends on Canton version and topology. [Artifact fields](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/dars/README.md), [release and vetting surface](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/ARCHITECTURE.md#release-and-vetting-surface)
+
+### Splice Dependencies
+
+The vendored Token Standard V2 DARs come from Splice release `0.8.3`. Use those official artifacts and their package identities. Rebuilding the same upstream package names and versions locally can produce different package IDs and prevent interoperability with wallets or registries using the official interfaces. The manifest records each upstream artifact and its dependency closure. [Vendored artifact provenance](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/dars/manifest.yaml)
+
+## Compatibility by Package Role
+
+Smart Contract Upgrade, or SCU, constraints depend on what a package defines:
+
+| Package role | Compatibility consequence |
+|---|---|
+| API | Interfaces and exceptions are frozen. Breaking changes require a sibling generation. |
+| Types | Stored serializable records bind consumers to the types package's lineage. A compatible release can add `Optional` fields. |
+| Utils | Defines no templates, interfaces, exceptions or serializable types. SCU ignores this dependency, allowing consumers to change or remove it. |
+| Templates | Maintains its own SCU lineage, subject to retained dependencies and compatible changes. |
+
+Consumers using their own templates can depend on the types and utils packages while maintaining their own template lineage. A helper fix reaches those templates through an upgrade of the consuming package. Publishing a newer utils release does not change deployed consumer behavior. [Interfaces, utilities and templates](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/ARCHITECTURE.md#interfaces-and-implementations)
+
+## Upgrade Constraints
+
+**Compatible upgrades.** Compatible SCU releases retain the package name and increment its version.
+
+**Breaking generations.** Breaking changes in non-utils packages create a sibling `-v2` package with a `V2` module suffix. Utils packages retain their names and use semver major versions for breaking changes.
+
+**Dependency retention.** An SCU lineage cannot drop or downgrade a non-utility dependency. Adding a dependency therefore needs review beyond the immediate release. When a consumer adopts a utils release supporting a new API generation, that API package also enters the consumer's dependency and vetting scope.
+
+**Interface retention.** SCU can add an interface instance but cannot remove one. With SDK 3.5.8, review how older clients will behave, then add `-Wno-template-has-new-interface-instance` to `build-options` when adding an instance to an existing template. Adopting a new API generation on an existing template leaves its earlier instance callable. Removing that instance requires a new template outside SCU and explicit migration of contract state. [Upgrade and dependency rules](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/ARCHITECTURE.md)
+
+**Compatibility evidence.** Package naming and version numbers alone do not establish that a particular upgrade is compatible.
+
+## Token Standard V1 Tooling
+
+V1 queries require corresponding V1 interfaces on the supplied V2 templates. Review the [standards-conformance guidance](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-v1/README.md#standards-conformance) and interface-retention rules before adding them.
