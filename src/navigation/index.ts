@@ -83,7 +83,8 @@ export const polkadotTree: NavigationTree = {
 	children: polkadot,
 };
 
-export const cantonTree: NavigationTree = {
+export const cantonTree: NavigationTree & { $id: string } = {
+	$id: "canton",
 	name: "Canton",
 	children: canton,
 };
