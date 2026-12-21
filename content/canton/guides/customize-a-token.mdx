@@ -1,0 +1,151 @@
+---
+title: Design Custom Token Policies
+description: Follow a custom token example that applies pause and account-freeze policies across holdings and pending workflows.
+---
+
+A token policy must follow the contracts that move its value. A factory can refuse new transfers while an older instruction still waits for acceptance. If the policy also applies to that later acceptance, the pending contract must check it before delivering funds.
+
+OpenZeppelin's custom token example owns its holding, transfer instruction, allocation, and rules templates. It combines the token types and utilities with a registry pause, account freezing, and additional roles. Use it to locate policy checks, trace their effect through a pending workflow, and decide which paths your own customization must cover.
+
+<Callout title="Before You Start">
+
+- **Knowledge:** Daml templates, choices, contract replacement and the token transfer and allocation lifecycle.
+- **Source:** Read the linked files online or open `examples/token/token-cip112-custom` in your `canton-contracts` clone.
+- **Toolchain:** SDK `3.5.8` and LF `2.1`, as the example manifest pins.
+- **Starting point:** the example owns its holding, transfer instruction, allocation and rules templates and builds on the token types and utilities, without the default token templates.
+
+</Callout>
+
+## Start From the Complete Example
+
+Read the [complete example](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-custom/README.md) alongside its [implementation](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom/daml/OpenZeppelin/Examples/Token/Cip112/Custom.daml) and [companion tests](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml).
+
+The [example manifest](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-custom/daml.yaml) uses SDK `3.5.8`, LF `2.1`, and source package version `0.1.0`. It depends on the token types and utilities plus the listed Splice artifacts. It does not depend on the default token templates. Build with the source dependencies in that manifest. The example imports `OpenZeppelin.Token.Cip112.Utils.Failures`, which the released `1.0.0` utilities omit.
+
+Reuse the [Get Started clone](/canton/get-started#use-the-released-token-dars). If you’re starting here, install the [prerequisites](/canton/get-started#prerequisites) and clone the repository once.
+
+```bash
+git clone https://github.com/OpenZeppelin/canton-contracts.git
+```
+
+From the `canton-contracts/` root, build the templates and run the companion tests.
+
+```bash
+DAML_PACKAGE=examples/token/token-cip112-custom dpm build
+DAML_PACKAGE=examples/token/token-cip112-custom-test dpm test
+```
+
+Look for `testPauseHoldsAccept: ok, 6 active contracts, 21 transactions.` The [pause walkthrough](#follow-a-pause-through-pending-work) explains what this test checks.
+
+## Put Policy in the Templates You Own
+
+`MyRules` implements the factories and stores registry policy. `MyTransferInstruction` and `MyAllocation` retain pending workflow state and implement later completion or return choices. `MyHolding` defines the holding's parties and controlled consumption. The utility functions perform reusable workflow steps through the consumer-supplied `HoldingOps` record.
+
+The following excerpt from [`myOps`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom/daml/OpenZeppelin/Examples/Token/Cip112/Custom.daml#L113) routes all three ways of consuming a holding through the same `spend` function:
+
+```daml
+myOps : Party -> AppRoles -> HoldingOps MyHolding
+myOps admin roles = HoldingOps with
+    createHolding = createMyHolding
+    fundHolding = spend
+    deliverHolding = spend
+    returnHolding = spend
+    withEventLog = withMyEventLog
+    eventObservers = auditorObserves
+```
+
+`spend` first requires a `MyHolding` with the expected pauser. It resolves the account-status contract supplied in choice context and exercises `MyHolding_Spend`, which checks the status before consuming the holding. Funding a new workflow, delivering its value, and returning funds therefore share the freeze check.
+
+The freeze check applies to the account whose holding is consumed. Receiving tokens alone does not consume a holding from the recipient.
+
+Successor holdings need your policy fields too. Here, `createMyHolding` captures `roles` and intentionally ignores the source holdings: roles are the only extra holding field, while freeze state lives in a separate account-status contract. If you add another field, define how to preserve it or combine conflicting values. The example's merge choice already requires inputs to carry matching roles.
+
+<p className="text-sm text-fd-muted-foreground">Scroll horizontally on narrow screens to read the policy checks.</p>
+
+<div className="overflow-x-auto [&_svg]:min-w-[650px]" role="region" aria-label="Custom token policy flow; scroll horizontally on narrow screens" tabIndex={0}>
+
+```mermaid
+flowchart TB
+    H[Funding Holding] -->|Fund: check account status| P[Pending Instruction or Allocation]
+    P -->|Complete: check current rules<br/>and account status| D[Successor Holdings]
+    P -->|Exit: check account status| R[Returned Holding]
+    C[Captured Roles] -.-> D
+    C -.-> R
+```
+
+</div>
+
+## Follow a Pause Through Pending Work
+
+In [`testPauseHoldsAccept`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L1348-L1377), Alice starts with 10 TOK, no freeze and a zero transfer fee. Before the pause, she reserves 4 TOK for Bob and 3 TOK for a burn. The admin also offers Bob 5 newly minted TOK.
+
+1. The pauser exercises `MyRules_Pause`. This consumes the rules contract and returns a successor with `paused = True`.
+2. Bob supplies the current rules and Alice’s account status in choice context, with disclosures for both contracts and the locked holdings. While the rules are paused, `MyTransferInstruction` refuses acceptance and the instruction stays pending.
+3. The pauser exercises `MyRules_Unpause`. Bob refreshes the context and disclosures with the new rules ID and current status, then retries the same instruction.
+
+**Checkpoint.** While paused, the test checks that transfer, mint and burn acceptance all fail. It also checks that archived rules IDs fail. After unpausing, Bob accepts the transfer and mint, and the admin accepts the burn. The final assertions check Bob’s two holdings (4 and 5 TOK), Alice’s remaining 3 TOK and the absence of locks on Alice’s holdings.
+
+Unpausing clears only the pause check. Alice’s funding must still be unfrozen and ledger time must be before `executeBefore`. After that deadline, Bob can reject or Alice can withdraw while the instruction is active and the funding is available and unfrozen.
+
+`requireRegistryNotPaused` checks that the supplied contract is the example's own `MyRules`, belongs to the expected admin, and names the same pauser before checking its paused state. Missing, foreign, or consumed rules cannot substitute for that contract. Direct and batch settlement also recheck the applicable rules before completion.
+
+These checks do not establish one globally current rules contract. Several live rules signed by the same admin and pauser can satisfy the identity checks. Operate a consistent rules lineage and avoid conflicting live configurations.
+
+The example applies policy at specific paths:
+
+- **Pause:** Pause blocks factories and minting as well as pending completion.
+- **Executor allowlist:** The allocation and batch-settlement factories check the allowlist; direct allocation settlement does not acquire that factory check.
+- **Transfer fee.** The treasury collects the fee at initiation, before any later acceptance. Zero disables the fee. Burns are exempt.
+- **Holding operations:** Merge and split bypass pause and the transfer fee, while retaining their account-freeze checks.
+
+Define the intended coverage before moving or extending any of these checks.
+
+## Distinguish Pausing From Freezing
+
+A pause still allows returns under the usual conditions. A freeze blocks spending and returning the account’s holdings. The account can still receive tokens.
+
+| Operation | Registry paused, account unfrozen | Funding account frozen |
+|---|---|---|
+| Start a transfer or allocation | Factory blocks it | Cannot fund it |
+| Accept a transfer or settle an allocation | Current rules block it | Cannot spend frozen funds |
+| Reject, withdraw, cancel, or expire | Usual authority and timing rules apply | Unfreeze before returning funds |
+| Unlock, merge, or split | Allowed by the pause policy | Blocked |
+
+Both the account and admin unlock choices take `statusCid` directly. They check the account freeze even after the lock expires.
+
+`MyAccountStatus` is replaced on freeze and unfreeze. Supply its current ID, and require it to match the holding's admin, account, and compliance officer. A previously consumed status cannot establish today's policy. Maintaining a single live status for that identity is an operator responsibility; command deduplication is not a durable uniqueness constraint.
+
+An expiry batch fails if returning funds requires consuming a frozen holding. Expire other eligible allocations separately. An unfunded allocation may have nothing to return. Use cleanup that skips unlocking only after lock expiry and after verifying every locked holding was already released or spent. Unfreezing alone does not return funds. Refresh the status before retrying. The [freeze tests](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L812) show both refusal while frozen and successful continuation after unfreeze.
+
+## Preserve Authority and Visibility
+
+The admin, account parties, and pauser sign the holding. Lock holders, the auditor, and the compliance officer observe it. Before crediting a holding, verify the template and expected pauser. The instrument ID alone cannot distinguish a different pauser.
+
+- **Pauser.** Sees balances, pending transfers, and allocations. Its participant must confirm their creation and consumption.
+- **Receivers and executors.** On payout or return, receivers see the sender’s freeze status. Allocation executors see the authorizer’s.
+- **Auditor and compliance officer.** Their hosting and package vetting can affect archival.
+
+Who controls and hosts the pauser determines its independence. See the [example's authority discussion](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-custom/README.md#binding-the-admin).
+
+## Extend the Tests With Your Policy
+
+Use the companion tests as concrete starting points for a change:
+
+- [`testPauseBlocksFactories`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L1318), [`testPauseHoldsAccept`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L1348), and [`testPauseBlocksSettlement`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L1386) pair paused refusals with successful unpaused paths.
+- [`testDeliveryRefusesForeignOrMissingRules`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L1432) checks the rules supplied at completion. [`testPauseReturnsFunds`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L1512) covers exits while paused.
+- [`testFreezeHoldsPendingFundsUntilUnfrozen`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L812) and [`testFreezeHoldsExpiryUntilUnfrozen`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L857) cover locked funds, batch failure, and recovery after unfreeze.
+- [`testStaleOrMissingStatusIsRefused`](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L884) checks status replacement. [`testOtherAccountsStatusIsRefused`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L903) and [`testStatusMustCarryTheHoldingsOfficer`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-custom-test/daml/OpenZeppelin/Examples/Token/Cip112/Custom/Test.daml#L916) check the account and compliance officer.
+
+Add tests for direct settlement after removing an executor from the allowlist, both expired-lock unlocks during a pause, and rejection, withdrawal and cancellation after an unfreeze. Verify participant availability and confirmation separately on your deployment.
+
+For each added policy, define the expected outcome when it changes after funding but before completion. Include a successful control for each refused action and inspect the resulting holdings and retained locks. If you add a holding field, check funding, delivery, return, merge, and split for preservation.
+
+Once those paths express your intended policy, connect the custom contexts and disclosures to your application using the [registry and wallet integration responsibilities](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#topology). Your service must supply the current rules and status required by these custom choices.
+
+## Next Steps
+
+<Cards>
+  <Card title="Token Standard V2" href="/canton/library/token">Compare these custom templates with the default token templates that implement the same standard interfaces.</Card>
+  <Card title="Connect a Token Application to a Wallet" href="/canton/guides/connect-token-application">Design the registry service that supplies the current rules and account-status contexts these custom choices require.</Card>
+  <Card title="HoldingOps" href="/canton/library/hooks#holdingops">Choose which hooks to override when your templates consume holdings, create successors or emit events.</Card>
+</Cards>
