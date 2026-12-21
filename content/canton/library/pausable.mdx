@@ -2,16 +2,65 @@
 title: Pausable
 ---
 
-`Pausable` exposes only the `paused` flag. Define pause and unpause choices on your template. A pause blocks new exercises that call `whenNotPaused`.
+Pausable lets your application stop selected operations during an incident or maintenance, then resume them when an authorized party clears the pause. You decide which operations stop and which remain available for recovery.
 
-## Packages
+OpenZeppelin supplies an interface and guard functions. Your Daml template stores the pause state and defines who may pause or resume. Each choice that should stop while paused must call the appropriate guard.
 
-- `openzeppelin-api-pausable-v1` exports the frozen interface and view in `OpenZeppelin.Api.PausableV1`.
-- `openzeppelin-pausable-utils` exports `OpenZeppelin.Pausable.Utils` and requires the API.
+## How Pausable Works
 
+Pausable exposes only the `paused` flag. A pause blocks new exercises that call `whenNotPaused`. Define pause and unpause choices on your template, and give each choice the guard that matches the states it should allow:
+
+| Operation policy | Guard | Example |
+|---|---|---|
+| **Only while unpaused** | `whenNotPaused` | Add a new registry entry. |
+| **Only while paused** | `whenPaused` | Revise the reason for a pause. |
+| **In either state** | No pause guard | Application-defined cancellation. |
+
+Implementing `Pausable` does not stop a choice on its own. Call a guard in every operation the pause must restrict. A guard checks only its own contract's flag, so pausing one contract does not pause others or reverse completed operations. Each choice still needs its authorization and business checks.
+
+## Architecture
+
+Pausable splits a pause into state the application owns and checks OpenZeppelin supplies. The interface holds no pause state of its own and guards nothing automatically.
+
+| Concern | Application | OpenZeppelin package |
+|---|---|---|
+| **Pause state** | Stores the flag as a field of its template and implements `Pausable`. | `Pausable` and `PausableView`, which expose only `paused`. |
+| **Protection** | Calls a guard in each choice the pause should stop. Choices without a guard, such as recovery choices, stay available. | `whenNotPaused`, `whenPaused` and `isPaused`. |
+| **Pause authority** | Defines who may pause and resume, and the choices that replace the contract with a successor carrying the changed flag. | None. |
+| **Failures** | Handles the status a rejected choice returns. | `enforcedPauseFailure` and `expectedPauseFailure`. |
+
+### Packages
+
+| Package | Module | Contents |
+|---|---|---|
+| `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` | The frozen interface and view. |
+| `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` | The functions below and the failure statuses. Requires the API package. |
+
+### Functions
+
+| Function | Signature | Use |
+|---|---|---|
+| `whenNotPaused` | `HasToInterface t Pausable => t -> Update ()` | Requires an unpaused contract. |
+| `whenPaused` | `HasToInterface t Pausable => t -> Update ()` | Requires a paused contract. |
+| `isPaused` | `HasToInterface t Pausable => t -> Bool` | Returns the flag. |
+
+## Where to Start
+
+<Callout type="warn">
 The packages are not released. [Build them from source](/canton/get-started#build-the-other-packages-from-source).
+</Callout>
 
-## Usage
+- **Build a new template.** Follow the [Vault walkthrough](#add-pausable-to-a-new-template) to store the flag and guard selected choices.
+- **Upgrade existing contracts.** Check [older client compatibility](#add-pausable-to-existing-contracts) before introducing pause controls.
+- **Manage a pause.** Use the current registry ID to [pause or resume registration](#pause-and-resume).
+
+## Add Pausable to a New Template
+
+In a Vault, use a pause guard to stop withdrawals while the vault is paused. For contracts that already exist, use [Add Pausable to Existing Contracts](#add-pausable-to-existing-contracts), which also covers older clients.
+
+### 1. Expose the State
+
+Store `paused` on the vault. The `Pausable` interface exposes the flag through `PausableView`. Import the utilities to check it in each guarded choice.
 
 ```daml
 module MyApp.Vault where
@@ -53,24 +102,32 @@ template Vault
         create this with paused = False
 ```
 
+### 2. Guard the Operation
+
+The owner authorizes `Vault_Withdraw`. The guard checks the flag before the amount check. A valid withdrawal replaces the vault with one holding the reduced balance and returns its ID.
+
+Call `whenNotPaused this` before each protected state change. Pass `this` so the guard checks the vault being exercised; otherwise a caller can substitute an unpaused contract.
+
 Use consuming choices or `archive self` for flag changes. For role-based control, verify the caller and credential arguments first.
 
-## Functions
+### Failure Statuses
 
-- `whenNotPaused : HasToInterface t Pausable => t -> Update ()` requires an unpaused contract.
-- `whenPaused : HasToInterface t Pausable => t -> Update ()` requires a paused contract.
-- `isPaused : HasToInterface t Pausable => t -> Bool` returns the flag.
+Both guards report `FAILED_PRECONDITION` when their checks fail.
 
-## Failure Statuses
+| Guard and failure condition | Daml status | Error details |
+|---|---|---|
+| `whenNotPaused`: the contract is paused | `enforcedPauseFailure` | `errorId` `openzeppelin.com/pausable-enforced-pause`; message `The contract is paused` |
+| `whenPaused`: the contract is not paused | `expectedPauseFailure` | `errorId` `openzeppelin.com/pausable-expected-pause`; message `The contract is not paused` |
 
-Both [statuses](/canton/library#failure-statuses) use `FAILED_PRECONDITION`.
+`Vault_Withdraw` and `Vault_Pause` use `whenNotPaused`. `Vault_Unpause` uses `whenPaused`.
 
-| Guard | Status | `errorId` | Message |
-| --- | --- | --- | --- |
-| `whenNotPaused` | `enforcedPauseFailure` | `openzeppelin.com/pausable-enforced-pause` | `The contract is paused` |
-| `whenPaused` | `expectedPauseFailure` | `openzeppelin.com/pausable-expected-pause` | `The contract is not paused` |
+A paused vault rejects withdrawals with `enforcedPauseFailure`. Match the `errorId` and display the message. See [Failure Statuses](/canton/library#failure-statuses).
 
-Test the status and view in a separate package.
+After an authorized unpause, resubmit the withdrawal with the current vault ID. Before retrying a pause or unpause, check the current state.
+
+### Test the Guard
+
+Put `MyApp.Vault` in an application package with the Pausable API and utilities. In a separate test package, add `daml-script` as a dependency and the application, API and utilities DARs as data dependencies.
 
 ```daml
 module MyApp.VaultTest where
@@ -98,9 +155,35 @@ testPause = script do
   v.paused === True
 ```
 
-## Adding Pausable to an Existing Template
+To test the **repository’s full Vault**, run these commands from its root. Its withdrawal returns both the new vault and a payout. The shorter `MyApp.Vault` above returns only the vault ID and has its own test.
 
-For a Smart Contract Upgrade (SCU), append `paused : Optional Bool`. Existing contracts have `None`, which the view reads as unpaused.
+```bash
+DAML_PACKAGE=examples/pausable/vault dpm build
+DAML_PACKAGE=examples/pausable/vault-test dpm test --all
+```
+
+## Pause and Resume
+
+The registry shows how to publish a pause reason and deadline alongside the flag. In the [registry](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/registry), the administrator controls both transitions. The pause choice sets the flag, the reason and the published deadline together. Unpause clears all three.
+
+| Action | Who Authorizes It | Effect |
+|---|---|---|
+| Pause an unpaused registry | Administrator. | Creates a successor with `paused = True`, `pauseReason = reason` and `pauseUntil = until`. |
+| Unpause a paused registry | Administrator. | Creates a successor with `paused = False`, `pauseReason = None` and `pauseUntil = None`. |
+
+Each pause or unpause is a consuming choice that returns its successor. Use the returned contract ID for the next choice.
+
+<Callout>
+`pauseUntil` is published for reporting. It does not end the pause: the guards read only `paused`, so `Registry_Unpause` ends it. `Registry_UpdatePauseInfo` can extend the published deadline.
+</Callout>
+
+### Define Pause Authority
+
+`Registry_UpdatePauseInfo` uses `whenPaused`, so the administrator can revise the reason or deadline while registration stays blocked. The auditor cannot make that change.
+
+## Add Pausable to Existing Contracts
+
+The [retrofit example](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-1/daml/OpenZeppelin/Examples/Pausable/Retrofit.daml) adds Pausable to an existing `Account` template. For a Smart Contract Upgrade (SCU), append `paused : Optional Bool`. Existing contracts have `None`, which the view reads as unpaused. This excerpt shows the field and interface instance. Keep the existing choices and add the guard to each protected one.
 
 ```daml
 module OpenZeppelin.Examples.Pausable.Retrofit where
@@ -122,35 +205,34 @@ template Account
       view = PausableView with paused = fromOptional False paused
 ```
 
-Store `Some True` on pause and `Some False` on unpause. By default, Canton selects the highest vetted version.
+The administrator controls the pause and unpause choices. Store `Some True` on pause and `Some False` on unpause. For a package name, the [Ledger API](https://docs.canton.network/appdev/deep-dives/smart-contract-upgrade#package-preference) resolves a version known to the participants involved. A client can override that default with `package_id_selection_preference`. The table shows what happens when a client selects the old, unguarded version.
 
-- Clients that pin the unguarded package skip the guard for `None`. That package cannot read either `Some` value. These clients get an upgrade error instead of `enforcedPauseFailure`. The error persists after unpause.
-- To restore access for those clients, store `None` on unpause. Unvet the unguarded package once all clients upgrade.
+| Stored value | Pause state | Effect on clients pinned to the unguarded package |
+|---|---|---|
+| `None` | Unpaused | They skip the guard. |
+| `Some True` | Paused | They get an upgrade error instead of `enforcedPauseFailure`. |
+| `Some False` | Unpaused | They get an upgrade error instead of `enforcedPauseFailure`. |
 
-Review the [upgrade constraints](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/security/api-pausable-v1/README.md#usage). In `daml.yaml`, set `upgrades` to the baseline DAR. Add `-Wno-template-has-new-interface-instance` under `build-options` so `damlc` accepts the new instance.
+That error persists after unpause. To restore access for those clients, store `None` on unpause. Unvet the unguarded package once all clients upgrade.
 
-[The retrofit test](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-test) exercises active contracts across [version 1.0.0](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-0) and [version 1.1.0 with Pausable](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-1).
+Review the [upgrade constraints](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/security/api-pausable-v1/README.md#usage). To apply a fix, [rebuild against the fixed utils DAR and upgrade through SCU](/canton/library#package-roles). Unvet versions that still run the affected guard. In `daml.yaml`, set `upgrades` to the baseline DAR. Add `-Wno-template-has-new-interface-instance` under `build-options` so `damlc` accepts the new instance.
+
+SCU cannot remove an interface instance. To remove one, migrate to another template outside SCU and copy the flag.
+
+[The retrofit test](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-test) uses default package selection to exercise active contracts across [version 1.0.0](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-0) and [version 1.1.0 with Pausable](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/retrofit-v1-1).
 
 ## Security Considerations
 
 - Call `whenNotPaused this` before each protected state change. A caller can substitute an unpaused contract if you accept its ID.
-- Keep each choice's controller. Guards check only the flag.
-- Signatories together can use `Archive` and recreate the contract with any flag. Include every signatory in the pause authority or trust each with the flag.
+- Guarding a request does not block its later acceptance or settlement. Guard each step the pause must stop.
+- Signatories together can use `Archive` and recreate the contract with any flag. Include every signatory in the pause authority or trust each with the flag. A role or timelock enforced only in the pause choices does not limit this path.
 - Give each template a flag or route all protected operations through one contract with a flag.
 
-## Upgrades
-
-- [Rebuild against the fixed utils DAR and upgrade through SCU](/canton/library#package-roles). Unvet versions that still run the affected guard.
-- SCU cannot remove an interface instance. To remove one, migrate to another template outside SCU and copy the flag.
+<Callout type="warn">
+Keep each choice's controller. Guards check only the flag.
+</Callout>
 
 ## Examples
 
 - The [vault](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/vault) always allows owner redemption. Pausing blocks withdrawals and enables emergency drains.
-- The [registry](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/registry) stores CIP-0112 `reason` and `until` in its own fields alongside the flag in one `create`.
-
-After building both packages, test from the repository root.
-
-```bash
-DAML_PACKAGE=examples/pausable/vault dpm build
-DAML_PACKAGE=examples/pausable/vault-test dpm test --all
-```
+- The [registry](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/pausable/registry) stores CIP-0112 `reason` and `until` in its own fields alongside the flag in one `create`. `until` is published for reporting. `Registry_Unpause` is the choice that ends the pause.
