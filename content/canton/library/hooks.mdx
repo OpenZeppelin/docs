@@ -8,19 +8,32 @@ Hooks are functions that utils packages call at specific steps. Contracts cannot
 
 `openzeppelin-token-cip112-utils` defines `HoldingOps h`, where `h` represents holding state. Start with `holdingOpsFor @YourHolding createHolding withEventLog eventObservers` or `defaultHoldingOps admin` for `TokenHolding`. Use `with` to override hooks. Pass the record to the `*Impl` functions in your rules, transfer instruction, and allocation templates. The default templates use `defaultHoldingOps`.
 
-- `fundHolding` consumes transfer, allocation, burn, and additional merge inputs.
-- `deliverHolding` consumes locked funding on acceptance or settlement.
-- `returnHolding` consumes locked funding on rejection, withdrawal, cancellation, or expiry.
+| When the choice consumes | Hook |
+| --- | --- |
+| Transfer, allocation, burn, or additional merge inputs | `fundHolding` |
+| Locked funding on acceptance or settlement | `deliverHolding` |
+| Locked funding on rejection, withdrawal, cancellation, or expiry | `returnHolding` |
 
-To prevent double spending, reject other templates and archive accepted holdings in each consumption hook. Use `consumeByArchive @YourHolding` or a consuming choice through `fetchFromInterface @YourHolding`. Return the view and state.
+Each consumption hook must reject other templates, consume the holding to prevent double spending, and return its view and state.
+
+`consumeByArchive @YourHolding` calls only `Archive`. If `MyHolding_Spend` enforces the freeze, use `fetchFromInterface @YourHolding` and exercise that consuming choice.
 
 - `createHolding` receives source states (none for minting). Preserve the supplied view. Require the admin and account parties as signatories.
 - `withEventLog` supplies the event log host.
 - `eventObservers` adds observers to each account's holdings-change events. Participants must host these parties and vet the packages or the workflow fails.
 
-For freezes, keep one active policy contract per admin and account. Require its ID in `ChoiceContext`. Verify its template, signatories, admin, and account. In `settleBatchImpl`, use `select` to forward only each authorizer's entries. Check the exercised holding in owner unlock, merge, and split. These choices call no consumption hook on it.
+### Freeze an Account
 
-Blocking delivery and return keeps funds locked until the lock expires. Allow a trusted party to lift restrictions without replacing locked holdings. Hooks cannot identify a holding's rules contract. To bind the admin, require another party to sign holdings and pending contracts.
+Keep one active policy per admin and account. Require its ID in `ChoiceContext` and verify the template, signatories, admin, and account.
+
+- **Owner unlock, admin unlock, merge, and split** must consume the exercised holding and check its freeze status directly. Consumption hooks skip that holding.
+- **Batch settlement.** Return `[]` from <span className="wrap-anywhere">`settlementFactory_settleBatchExtraObservers`</span>. In `settleBatchImpl`, use `select` to send each authorizer only their entries. Factory signatories and executors see the full batch, even as authorizers.
+
+Blocking delivery and return prevents acceptance and withdrawal. In the custom registry, `MyHolding_OwnerUnlock` and `MyHolding_AdminUnlock` require an unfrozen account even after lock expiry. Let a trusted party lift the freeze without replacing holdings.
+
+Hooks cannot identify a holding's rules contract. To bind the admin, require another party to sign holdings and pending contracts.
+
+[Trace the freeze through owner unlock](/canton/guides/customize-a-token).
 
 [Holding rules](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/token/token-cip112-utils/README.md) | [Account freeze example](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples/token/token-cip112-custom) ([requires source builds](/canton/library/token#examples-and-tests))
 
@@ -30,6 +43,8 @@ In `openzeppelin-async-vault-utils`, a hook failure aborts the transaction. `def
 
 - `requestDepositImpl` calls `authorizeDeposit` with validated terms and `RequestArgs.vault` before allocation. The default accepts all deposits. Redemptions skip this hook.
 - `settleBatchImpl` and `settleTrackedBatchImpl` call `checkPrice` before pricing and `checkFills` before moving tokens. Both hooks receive the state before the batch. The default accepts only the recorded price and allows every `SettledBatch`.
+
+The [supplied vault templates](/canton/library/vault#hooks) use the admin’s price band for `checkPrice` and the ledger’s `maxBatchSize` for the batch limit.
 
 Read the gate ID from the vault contract, never from the requester. Set `authorizeDeposit = checkDepositGate config gateCid`. This checks that the gate names the vault admin. `DepositGate_Check` uses only the admin's and gate signatories' authority.
 

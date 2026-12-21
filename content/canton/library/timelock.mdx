@@ -2,14 +2,16 @@
 title: Timelock
 ---
 
-Timelock delays privileged operations. Scheduling fixes the typed parameters of each operation contract.
+Timelock delays privileged changes for review. A treasury can keep paying under its current limit while an increase is pending.
+
+OpenZeppelin supplies interfaces, scheduling functions, and lifecycle checks. You define each operation and its effect. An executor must submit a transaction to apply it.
 
 ## Packages
 
 - `openzeppelin-api-timelock-v1` exports the frozen interfaces and types in `OpenZeppelin.Api.TimelockV1`.
 - `openzeppelin-timelock-utils` exports `OpenZeppelin.Timelock.Utils` and requires the API.
 
-The packages are not released. [Build them from source](/canton/get-started#build-the-other-packages-from-source).
+From `canton-contracts/`, run `dpm install` and `dpm build --all` to [build the workspace](/canton/get-started#build-the-other-packages-from-source), including both Timelock packages.
 
 ## Interfaces
 
@@ -19,28 +21,61 @@ The packages are not released. [Build them from source](/canton/get-started#buil
 
 ## Integration
 
-Use three contracts, as in the [treasury example](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/timelock/treasury/daml/OpenZeppelin/Examples/Timelock/Treasury.daml#L118-L155).
+### Delay a Treasury Limit Change
 
-1. Give the governed config a resource identifier and no choices. Make executors observers.
+The [treasury contracts](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/timelock/treasury/daml/OpenZeppelin/Examples/Timelock/Treasury.daml) separate the proposed spending limit from the limit that payments enforce.
+
+| Contract | What it records |
+| --- | --- |
+| [`TreasuryConfig`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/timelock/treasury/daml/OpenZeppelin/Examples/Timelock/Treasury.daml#L61-L77) | The active limit and the treasury it governs. |
+| [`TreasuryTimelock`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/timelock/treasury/daml/OpenZeppelin/Examples/Timelock/Treasury.daml#L118-L155) | The config ID, scheduling policy, and pending operation IDs. |
+| [`LimitChange`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/timelock/treasury/daml/OpenZeppelin/Examples/Timelock/Treasury.daml#L212-L231) | The proposed limit, timing, executors, and cancellers. |
+
+Keep the balance on `Treasury`. Executing `LimitChange` replaces the config without making a payment. Here the admin signs alone and could create another config directly. To make the delay binding, control who can create or replace the state your business choices accept.
+
+1. Give the governed config a resource identifier and no choices. The treasury makes the executor an observer so it can read the config.
 2. Each business choice must fetch the config and match its signatories and identifier against the business contract.
 3. On the timelock, store the config ID and initialize `pending` to `[]`. Check the policy with `isValidConfig config` in `ensure`. It requires `minDelay >= 0` and, if set, `gracePeriod > 0`. Zero `minDelay` disables the delay.
-4. Write one operation template per operation kind, with the typed parameters, `readyAt`, and `expiresAt`. Implement `Operation` and `Timelocked` on it. The `authority` must sign the timelock and every operation. All operation signatories must sign the timelock. Give executors and cancellers access to both.
+4. Write one operation template per operation kind, with the typed parameters, `readyAt`, and `expiresAt`. Implement `Operation` and `Timelocked` on it. The `authority` must sign the timelock and every operation. All operation signatories must sign the timelock.
 5. The proposer controls a consuming schedule choice. Validate parameters. Create the operation with times from `scheduleAt config readyAt` and the successor timelock with `addPending op pending`.
-6. Validate policy changes with `requireValidConfig`. Schedule them under the current policy. Install them in `apply`. A new policy applies only to later schedules.
+6. Validate policy changes with `requireValidConfig`. Schedule `ConfigChange` under the current policy. Install the new policy in `apply`. It applies only to later schedules.
 
 ## Operation Lifecycle
 
-Set `target` to the current timelock ID. Each choice forwards its controller as `actor`. Refresh the ID after scheduling, execution, cancellation, or cleanup.
+Scheduling fixes the parameters and adds the operation ID to the pending list. Check the list for pending changes. Execution, cancellation, and cleanup all remove entries, so verify execution before displaying a new limit.
 
-| Choice | Requirement | Timelock choice and `DropReason` |
-| --- | --- | --- |
-| `Operation_Execute` | Executor, `readyAt <= ledger time` and `ledger time < expiresAt` if set | `Timelock_Apply` |
-| `Operation_Cancel` | Canceller while pending | `Timelock_Drop` with `CancelOperation` |
-| `Operation_Cleanup` | Anyone at or after `expiresAt` | `Timelock_Drop` with `CleanupOperation` |
+**Check access.** Each actor must be able to read the operation and the current timelock. Executing `LimitChange` also requires the current `TreasuryConfig` because it fetches and archives that contract. Executing `ConfigChange` reads only the operation and timelock.
 
-Implement `Timelock` with `applyOperation` in `applyImpl` and `dropOperation` in `dropImpl`. These functions check pending membership, shared authority, permissions, and timing. The interface does not. Both functions archive the operation and timelock before calling `apply` or `unschedule`.
+Use [explicit contract disclosure](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure) for inputs the caller cannot otherwise read. Read access alone does not authorize a choice.
 
-In `apply`, use `fromInterface` to identify the operation and update the config. Both methods must create a successor with exactly the remaining pending entries.
+Pass the **current timelock ID** as `target`. Each choice forwards its controller as `actor`. Refresh the ID after scheduling, execution, cancellation, or cleanup.
+
+The checks use **ledger time**, which can differ from submission time.
+
+| Choice | Who can act and when |
+| --- | --- |
+| `Operation_Execute` | Executor at or after `readyAt` and strictly before `expiresAt`, if set |
+| `Operation_Cancel` | Canceller while pending, even after expiry |
+| `Operation_Cleanup` | Anyone at or after `expiresAt`, if set |
+
+Expired operations remain pending. With `gracePeriod = None`, operations never expire and cannot be cleaned up. Execute or cancel them.
+
+### Apply or Remove the Operation
+
+- **Execute.** `Timelock_Apply` calls `applyImpl`. Call `applyOperation` there. It runs the checks and invokes your `apply` method.
+- **Cancel or clean up.** `Timelock_Drop` calls `dropImpl` with the `DropReason` set to `CancelOperation` or `CleanupOperation`. Call `dropOperation` there. It runs the checks and invokes `unschedule`.
+
+Both utilities check pending membership, authority, and the conditions above. They archive the operation and timelock before calling your method. Implementing the interfaces alone does not run these checks.
+
+In `apply`, dispatch with `fromInterface` and reject unknown operation templates. Both `apply` and `unschedule` must create a successor timelock with exactly the remaining pending entries.
+
+### Use the Current Spending Limit
+
+Executing `LimitChange` replaces `TreasuryConfig`. Executing `ConfigChange` updates the scheduling policy for future operations. Cancellation and cleanup leave both unchanged.
+
+For the next payment, read `TreasuryTimelock.target` on the successor timelock. Pass that **configuration ID** to `Treasury_Pay` as `configCid`.
+
+If a payment used the old configuration, check whether it committed. Never repeat a completed payment. If the stale ID caused a failure, refresh `Treasury` and `TreasuryConfig` and recheck the balance and limit before retrying.
 
 ## Failure Statuses
 
@@ -63,12 +98,12 @@ Each [status](/canton/library#failure-statuses) uses the prefix `openzeppelin.co
 
 - Require operations for privileged changes. Have the protected parties govern package vetting. Upgrades can change `apply`.
 - Signatories can bypass the delay by duplicating the timelock or config. Duplication requires every signatory.
-- Operation signatories can archive an operation without a canceller check. The lifecycle choices cannot remove its pending entry. Add a recovery choice such as `TreasuryTimelock_Prune`.
+- Operation signatories can archive an operation without a canceller check. The lifecycle choices cannot remove its pending entry. Use a recovery choice such as `TreasuryTimelock_Prune` only after confirming direct archival. Pruning a live operation leaves it active but unable to execute, cancel or clean up.
 - Cap the pending list and bound `readyAt` when scheduling. Updates copy or scan the list.
 
 ## Time on Canton
 
-The synchronizer's [ledger-time tolerance](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/security/timelock-utils/README.md#time-on-canton) `T` defaults to one minute.
+The synchronizer's [ledger-time tolerance](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/security/timelock-utils/README.md#time-on-canton) `T` defaults to one minute.
 
 - With equal tolerances, the minimum record-time delay is `max(0, minDelay - 2*T)`.
 - Cleanup requires at least `gracePeriod - T` after `readyAt` in record time. Set `gracePeriod` to hours or days to allow for executor submission.

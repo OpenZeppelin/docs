@@ -2,9 +2,21 @@
 title: Library
 ---
 
+The library provides reusable Daml components for building applications on Canton. It covers token issuance and settlement, scoped permissions, pause controls, delayed operations, and asynchronous vaults.
+
+| If you need to | Start with | Use |
+| --- | --- | --- |
+| Issue tokens, transfer holdings, or settle allocations | [Token (CIP-0112)](/canton/library/token) | [`1.0.0` DARs](/canton/get-started#use-the-released-token-dars) |
+| Delegate a permission on a resource | [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) | [Source](/canton/get-started#build-the-other-packages-from-source) |
+| Suspend selected choices | [Pausable](/canton/library/pausable) | [Source](/canton/get-started#build-the-other-packages-from-source) |
+| Delay a privileged change | [Timelock](/canton/library/timelock) | [Source](/canton/get-started#build-the-other-packages-from-source) |
+| Settle deposits and redemptions in batches | [Async Vault](/canton/library/vault) | [Source](/canton/get-started#build-the-other-packages-from-source) |
+
+To customize how your templates handle holdings or validate vault requests and settlements, see [Hooks](/canton/library/hooks). The token and vault utils packages supply these functions.
+
 ## Packages
 
-Each package has one DAR. The [audit](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the Daml sources of the three token packages at release `1.0.0`. The other ten packages have no release. [Get the DARs or build from source](/canton/get-started).
+Each package has one DAR. The [audit](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/audits/README.md) covers the Daml sources of the three token packages at release `1.0.0`. The audit excludes the source examples.
 
 | Component | Package | Public modules |
 | --- | --- | --- |
@@ -22,6 +34,8 @@ Each package has one DAR. The [audit](https://github.com/OpenZeppelin/canton-con
 | | `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` |
 | | `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` |
 
+See the [source examples](https://github.com/OpenZeppelin/canton-contracts/tree/main/examples) for complete implementations.
+
 ## Package Roles
 
 - **API** packages define frozen interfaces, views, and API types. Smart Contract Upgrade (SCU) cannot change interfaces or exceptions.
@@ -29,11 +43,15 @@ Each package has one DAR. The [audit](https://github.com/OpenZeppelin/canton-con
 - **Utils** packages supply choice bodies and checks. They define no templates, interfaces, exceptions, or serializable types. SCU ignores these packages. You can replace or drop them.
 - **Templates** implement choices and support SCU. Use the supplied templates or [customize `HoldingOps` and `VaultPolicy`](/canton/library/hooks) in your own templates.
 
+For Pausable, implement the interface and store the pause flag on your own template. Token and Async Vault supply templates, types, and utilities. Token has no separate API package.
+
 Call the utils checks from your template methods. The interface alone cannot enforce them. To apply a fix, rebuild with the updated utils DAR and upgrade your package through SCU.
 
 ## Versioning
 
 Compatible upgrades keep the name and increment the semantic version. Breaking changes to API, types, or template packages create a sibling package with a new suffix, such as `-v2` with `V2` modules. The suffix tracks the package generation independently of the standard. Utils packages omit the suffix and increment the major version for breaking changes.
+
+See [Versions and Compatibility](/canton/versions#compatibility-by-package-role) for upgrade rules by package role.
 
 ## Dependency Rules
 
@@ -44,7 +62,11 @@ Compatible upgrades keep the name and increment the semantic version. Breaking c
 
 ## Failure Statuses
 
-Scoped Authorization Grant, Pausable, Timelock, and Async Vault use stable IDs for structured failures. In Daml, inspect `FailureStatus.errorId`. For Ledger API errors, check `ErrorInfo.reason = DAML_FAILURE` and read `metadata.error_id`.
+Scoped Authorization Grant, Pausable, Timelock and Async Vault define stable failure IDs. The [Token utilities built from source](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Failures.daml) also define seven IDs beginning with `openzeppelin.com/token-cip112-`. The released `1.0.0` utilities omit this module.
+
+- **Daml.** Read `FailureStatus.errorId`.
+- **gRPC.** For `ErrorInfo.reason = DAML_FAILURE`, check `metadata.error_id`.
+- **JSON Ledger API.** In a local test, scheduling a change with too short a delay returned `code = DAML_FAILURE`. The `context` map contained `error_id = openzeppelin.com/timelock-delay-too-short` and the status’s `meta` entries. Check which fields your client exposes before relying on them.
 
 ## Application Responsibilities
 
