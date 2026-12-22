@@ -1,0 +1,561 @@
+---
+title: Run the DEX and Verify a Trade
+description: Run the OpenZeppelin Canton DEX, verify a swap, and add a trade inspector using the reference implementation’s client.
+---
+
+When Canton records a swap request, it locks the tokens you offer. How do you know the pool paid you? Follow two trades through the local DEX and add a check to the app that tells you whether you received at least the amount you approved.
+
+1. [Verify a trade](#verify-settlement) from dCBTC to cUSDC in the app and API. Compare your balances with the pool’s reserves.
+2. [Predict the reverse trade](#apply-what-you-learned) and check the result.
+3. [Add a trade inspector](#add-a-trade-inspector) to the React front-end and compare both trades.
+
+The main exercise uses the venue’s API. You can also [recover a stalled swap](#recover-a-stalled-swap-optional) and [check the ledger receipt directly](#follow-the-receipt-to-the-ledger-optional).
+
+## What You Will Run and Verify
+
+The [DEX](/canton/dex) runs a local exchange with a browser client, a backend, a Wallet Gateway, and a Canton ledger. The demo includes traders, test assets, and pools with liquidity. You’ll use the CIP-0103 wallet path to sign requests.
+
+One local participant hosts both the trader and the venue. You can inspect what the app shows each role. To test privacy across organizations, you would need separate participants.
+
+| Actor or Component | Role in This Exercise |
+|---|---|
+| Trader and browser client | The trader reviews and authorizes terms. For this CIP-0103 path, the browser calculates the quote from venue-reported reserves and constructs the request. |
+| Wallet and participant | The client reads the linked trader party and its holdings through the wallet, then requests approval and submission through the wallet’s participant. A party is the ledger identity linked to the application account. |
+| Venue operator and backend | The backend discovers recorded allocations and coordinates settlement. The operator submits settlement through a `VenueDelegation` contract. |
+| Decentralized venue validation party (`dvv`) | Owns the pool reserves, administers liquidity provider (LP) tokens, and delegates settlement authority to the operator. |
+| Pool contracts | Define the instruments, configuration, access grants, and reserve state. Daml choices enforce the request and settlement rules. |
+| Token registries | Implement the token interfaces that reserve and transfer assets. The DEX uses those interfaces to settle both sides of the exchange. |
+
+A Daml choice is an operation on a contract. When you authorize a swap, the wallet exercises `PoolAccess_RequestSwap` on your access grant. The grant stays available for future trades. The request creates two allocations. One locks your input, and the other authorizes you to receive the output subject to your minimum.
+
+The pool supplies the output asset. At settlement, one ledger transaction transfers both assets, updates the pool state, and creates a `SwapReceipt`. That transaction can happen after your wallet has confirmed the request.
+
+## Before You Start
+
+You’ll need a terminal, a text editor, and basic familiarity with Git. The inspector uses TypeScript and React. The guide includes all the code.
+
+- Install Git, Bash, and Make.
+- Start Docker Engine 25 or later with Docker Compose 2.20.2 or later. The first run downloads images and builds the application inside Docker. You can leave the [native development tools](/canton/dex/run-locally#prerequisites) out of this exercise.
+- Use Chrome with popups allowed for `http://localhost:5180`. Check that `keycloak.localhost` resolves to your machine.
+- Keep local ports `5180`, `18080`, `3030`, `8082`, `3975`, and `15432` free.
+
+<Callout type="warn">
+  Use the demo credentials and synthetic assets only on LocalNet. The commands use the Docker Compose project `g16-tutorial` to isolate the exercise’s containers and volumes. Start with an unused project name. If you change it, use the same name in every command.
+</Callout>
+
+## Run the DEX
+
+Start in a directory that doesn’t already contain `canton-dex`. Run the remaining commands from `canton-dex/app`.
+
+```bash
+git clone https://github.com/OpenZeppelin/canton-dex.git
+cd canton-dex/app
+COMPOSE_PROJECT_NAME=g16-tutorial make docker-run
+```
+
+Wait for Make to print the service URLs. Open [the local front-end](http://localhost:5180). Before signing in, open [Chrome DevTools’ Network panel](https://developer.chrome.com/docs/devtools/network) and select **Preserve log**. Leave it open to inspect the app’s API responses. You don’t need to copy any credentials or replay requests.
+
+Select **Sign in** and use `bob` for both username and password. On **Account**, look for `99.999` available dCBTC. In Network, inspect the successful `/api/v1/me` response and record the full `partyId`. The demo has already linked this account to a Canton party and granted access to the seeded pools.
+
+If startup fails, run the following command in `app/` to inspect the service output.
+
+```bash
+COMPOSE_PROJECT_NAME=g16-tutorial make docker-logs
+```
+
+Use the failing service’s message to distinguish an image-download problem, a port conflict, or a bootstrap failure. Resolve that error before continuing. Resetting volumes discards the exercise’s state; it is a separate action at the end of this guide.
+
+## Connect the Wallet and Prepare a Trade
+
+### Connect Bob’s Wallet
+
+1. Select **Connect wallet**, then **CIP-0103 wallet**.
+2. In **Connect a Wallet**, choose **Wallet Gateway**.
+3. Under **Select a network**, choose **Venue**, then **Connect**. Keep the DEX and gateway in the same browser session so they can use the sign-in you completed.
+4. When the connection window closes, check that the DEX wallet action changes to **Disconnect wallet**.
+5. Open the [local Wallet Gateway](http://localhost:3030) in another tab. If it shows **Select a network**, choose **Venue**, then **Connect**. In **Parties**, check that `dex_bob` is marked **PRIMARY**, then return to the DEX.
+
+If the browser blocks the wallet window, allow popups for `localhost:5180` and retry the connection. If you see **Your wallet session expired. Connect again.**, reconnect the wallet before continuing. Check that the connection completes; another press of **Connect** may be needed.
+
+### Make a Faucet Claim
+
+Bob already holds dCBTC. Make one small claim to practice approving a wallet action and establish the starting balance.
+
+1. Open **Faucet**.
+2. Clear the cUSDC and deXAU amounts. Leave `0.1` in the dCBTC field.
+3. Select **Prepare claim**, review the claim, and select **Approve in wallet**.
+4. In Wallet Gateway, check that the action is `TestTokenGrant_Claim` and select **Approve**.
+5. Wait for **Claim confirmed: 0.1 dCBTC**. If the claim is still pending, select **Check claim receipt**. Then select **Refresh balances**.
+
+Your available dCBTC changes from `99.999` to `100.099`. Your cUSDC balance stays at zero. You may see the first cUSDC row only after you receive some. The **Available** and **Locked** columns distinguish spendable assets from assets reserved by an allocation.
+
+A balance can combine several holding contracts. This wallet adapter selects one unlocked holding large enough to fund the input. For example, two eligible holdings of 60 and 40 cUSDC total 100 cUSDC, but neither can fund an 80-cUSDC input through this path. Such a wallet integration needs a consolidation step or a smaller input; a sufficient aggregate balance alone does not satisfy this adapter’s selection rule.
+
+### Record the Starting State
+
+In **Faucet**, record your **Available** and **Locked** balances. Open **Pools**. On the **dCBTC/cUSDC** card, check for **Access approved** and select **View pool**. Compare the two reserves with `reserves.baseReserve` and `reserves.quoteReserve` in the `/api/v1/pools` response for `dCBTC/cUSDC`. **Your position** shows only your share of the pool.
+
+| Asset | Your Available Balance | Pool Reserve |
+|---|---:|---:|
+| dCBTC | 100.099 | 10.001 |
+| cUSDC | 0 | 1000100 |
+
+These values describe a fresh fixture after the single faucet claim. If you have already traded, use your actual starting values when calculating the changes. Keep other trades out of this pool while working through the example.
+
+The local bootstrap has already supplied pool liquidity, including a deposit for bob that created the LP tokens shown under **Your position**. Your faucet claim funds the trader’s holdings; it does not add reserves to the pool. Supplying liquidity exchanges a contribution of both pool assets for LP tokens.
+
+Record the full `poolId` from that entry. It identifies this particular `Pool` contract. If you missed the `/api/v1/me` response, reload with Network open and record `partyId`. Reloading disconnects the wallet. Reconnect through **CIP-0103 wallet** before your next wallet action.
+
+In that pool entry, also record `reserves.lpTokenSupply` and `reserves.lockedSupply`. The locked supply represents the pool’s initial seed contribution: it is counted in supply but was never minted to an LP holder and cannot be redeemed. Predict whether a swap will change these supply values, then compare them after settlement.
+
+#### Keep a Trade Record
+
+Keep a separate record for each trade. Fill in the identifiers as they become available.
+
+| When | What to Record |
+| --- | --- |
+| Before trading | Full `partyId` and `poolId`, available and locked balances, reserves, LP token supply, and locked supply. |
+| [Review](#authorize-the-reviewed-terms) | Direction, input, minimum output, both deadlines, and the snapshot’s `stateCid`. |
+| [Authorization](#trace-the-authorization-context) | Request reference, both allocation IDs, access grant, configuration ID, and each instrument’s admin and ID. |
+| [Settlement](#inspect-the-api-response) | Outcome, received amount, receipt ID, ledger update ID, and resulting `stateCid`. |
+| [After trading](#reconcile-the-asset-movements) | Balances, reserves, and both supply values again. |
+
+Keep the full IDs and decimal amounts for both trades. You’ll compare them in the inspector.
+
+## Review and Authorize the Swap
+
+The pool is a constant-product automated market maker, or AMM. Its reserves determine the exchange rate. As a swap adds one asset and removes the other, the reserve ratio changes, so the amount received depends on the size of the trade. This effect is price impact. The fee reduces the input used to calculate the output; tolerance sets the minimum output the trader accepts.
+
+The starting reserve ratio is `100000 cUSDC` per dCBTC. Multiplying that ratio by `0.01 dCBTC` gives `1000 cUSDC`, but the actual estimate also accounts for the fee and price impact. Compare that estimate in the review below.
+
+In **Swap**, check that **You pay** shows dCBTC. Enter `0.01`, keep **Slippage tolerance** at `0.5%`, and set **Settlement deadline** to `600` seconds. Select **Review swap**.
+
+| Review Field | Example Value | Meaning |
+|---|---|---|
+| You pay | 0.01 dCBTC | The input amount reserved for this swap. |
+| You receive about | 996.00708 cUSDC | The estimate calculated from the reported pool state. |
+| At least | 991.027045 cUSDC | The minimum output accepted by your trade terms. |
+| Fee | 0.00003 dCBTC | The fee at 30 basis points, or 0.3%. |
+| Slippage tolerance | 0.5% | The reduction from the estimate used to calculate the minimum output. |
+
+The estimate uses the input after the fee, `0.00997 dCBTC`.
+
+```text
+Output = round down to 6 decimals:
+  1000100 × 0.00997 / (10.001 + 0.00997)
+  = 996.007080 cUSDC
+
+Minimum = round up to 6 decimals:
+  996.007080 × 0.995
+  = 991.027045 cUSDC
+```
+
+Both assets use six decimal places in this fixture. Rounding output down keeps the estimate on the token’s amount grid; rounding the minimum up avoids accepting less than the tolerance calculation permits. The minimum constrains a successful settlement. The estimate can change when the pool changes, so read the fresh review before approving.
+
+### Predict the Effect of Tolerance
+
+Before authorizing, predict which values will change if you tighten **Slippage tolerance** from `0.5%` to `0.1%`. Consider the estimate, the fee, and the minimum output.
+
+Select **Edit swap**, change the tolerance to `0.1%`, and select **Review swap** again. With unchanged reserves and fee configuration, the estimate and fee stay the same; **At least** increases to `995.011073 cUSDC`. Tolerance sets your acceptance bound. It does not change the pool’s fee or reserve-based price calculation.
+
+In Network, filter by `swaps/snapshot` and inspect the request’s query parameters. It sends `poolId`; the browser computes the quote using that response and your local inputs. Changing or reviewing these inputs does not authorize allocations. Select **Edit swap**, restore `0.5%`, and review again before continuing. Clear the Network filter so the authorization request is also easy to find later.
+
+At settlement the pool calculates the payout from the reserves available at that swap’s turn in the batch. Each earlier successful swap changes those reserves. If the result rounds down to zero or falls below `minOut`, the pool skips the swap. A quote doesn’t reserve a price.
+
+### Authorize the Reviewed Terms
+
+Record **Venue-reported state**, **Venue-reported reserves**, **Authorize by**, and **Settlement deadline**. In Network, the `/api/v1/swaps/snapshot` response for your `poolId` supplies the full `stateCid`, `baseReserve`, and `quoteReserve`. Keep this snapshot as your before-trade state in your [trade record](#keep-a-trade-record).
+
+**Authorize by** is the last time to start authorization. It falls 105 seconds before the **Settlement deadline** to leave time for wallet signing, submission, and Canton’s ledger-time tolerance. Keep the 600-second deadline for this exercise. With the minimum of 115 seconds, you’d have only 10 seconds to start.
+
+If the header shows **Connect wallet**, reconnect and review the terms again. Select **Authorize swap**. In Wallet Gateway, check that the action is `PoolAccess_RequestSwap` and select **Approve**. Wait for the following message.
+
+```text
+Canton recorded your swap. View swap activity for its settlement and the amount you receive.
+```
+
+Expand **Request reference** and record the full request identifier.
+
+The message confirms that Canton recorded your request. You still need to [check settlement](#verify-settlement) to know whether the pool paid you.
+
+If you see **Waiting for Canton to record your swap.**, check for a pending wallet action. If you already approved, use **Check status** on that ticket. The app keeps the pending reference for the same account and pool in this tab, even after a reload. You can expand **Request reference** once the app confirms the request or reports that it expired. Resolve this request before authorizing another.
+
+## Verify Settlement
+
+Check the result in the application, in the API response, and in your balances and the pool’s reserves. The trade settled when `settlement.outcome` is `settled` and the balances and reserves change by `terms.amountIn` and `settlement.amountOut`.
+
+### Check the Application
+
+Select **View swap activity**. Under **Swaps**, locate your abbreviated reference in the **Request** column. If you see **Queued**, select **Refresh** to check again. Open the reference and compare the full **Request ID** in the **Swap request** dialog with your notes.
+
+For a settled first trade, check these values in the dialog.
+
+- The status is **Settled**.
+- **You received** shows `996.00708 cUSDC`. Record the **Swap receipt** ID.
+- Under **Allocations**, the input shows **Paid** and the receipt shows **Received**. Record both allocation IDs.
+
+### Inspect the API Response
+
+Close the dialog and stay signed in as bob.
+
+1. In DevTools **Network**, filter by `swap-requests/mine`.
+2. Enter the full reference in **Search by request or pool ID** and select **Search**. Select **Refresh** to repeat the search.
+3. Open the latest successful `GET /api/v1/swap-requests/mine` and select **Response**.
+4. In `items`, match the full `terms.requestId`, trader, pool, signed terms, and both allocation IDs. The search accepts partial matches, and a wallet can reuse a request ID.
+5. Keep the following values in your [trade record](#keep-a-trade-record).
+
+| API Field | Check |
+|---|---|
+| `terms.requestId` | Matches the request you authorized. |
+| `partyId` and `poolId` | Match your trader party and the selected pool. |
+| `grantCid` | Matches the pool-access grant used to authorize this request; inspect it in the next checkpoint. |
+| `terms.direction` | Is `BaseToQuote` for dCBTC to cUSDC. |
+| `terms.amountIn`, `terms.minOut`, `terms.settlementDeadline` | Match the reviewed amount, minimum, and deadline. |
+| `inputAllocation` and `outputAllocation` | Identify the two allocations for this request. |
+| `settlement.outcome` | Is `settled`. |
+| `settlement.amountOut` | Matches the received amount and is at least `terms.minOut`. |
+| `settlement.receiptCid` | Identifies the settlement receipt. |
+| `settlement.updateId` | Identifies the ledger update associated with settlement. |
+| `settlement.stateCid` | Identifies the resulting pool state. |
+
+Amounts are decimal strings. Compare their numeric values, preserving the token’s precision. For the first trade, `amountOut` is `996.00708`, which exceeds `minOut` of `991.027045`.
+
+Compare the full identifiers in the request dialog with the API values. The API deadline is an ISO timestamp. The app displays local time to the second. Compare at that precision or inspect the time element’s `datetime` attribute for the full value.
+
+If `settlement` is absent, or its outcome differs from `settled`, this checkpoint has not established successful settlement. The separate request-status value `confirmed` identifies the recorded allocation pair. Use the settlement record and the asset changes to establish completion.
+
+### Trace the Authorization Context
+
+In the retained Network log, replace the filter with `swaps/authorization`. Select the successful `GET /api/v1/swaps/authorization` for your `poolId` made when you selected **Authorize swap**. This response connects the application account to the contracts and instruments used by the wallet:
+
+1. **Identity and access:** `wallet` is `cip103`, and `command.partyId` matches the trader recorded from `/api/v1/me`. Match `command.grantContractId` to `grantCid` in your swap entry. It identifies the `PoolAccess` grant for this trader and pool. The application login and ledger party are distinct identities linked by onboarding; signing in alone does not supply this ledger permission.
+2. **Contract context:** `command.configCid` identifies the configuration used to construct the request, including the fee and registry factories. In `command.disclosedContracts`, find the `Pool` and `PoolConfig` entries by `templateId`; their `contractId` values match your `poolId` and `configCid`. Each disclosure also carries a `createdEventBlob`.
+3. **Instrument identity:** in `instruments.base` and `instruments.quote`, record each `admin` and `id`. The token’s identity includes its issuer/admin, not just its display symbol. Match the input instrument to your trade direction.
+
+These disclosures let the command use contract data that the trader need not observe continuously. [Explicit disclosure](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure) supplies read access during submission; the command must still satisfy its authorization rules. The client also reads the trader’s grant and holdings through the connected wallet before requesting approval.
+
+Keep the source of each observation clear. The venue serves the reserve numbers and contract context in these API responses. The local Wallet Gateway uses the venue’s participant. An adopter must decide which participant the trader’s wallet uses and which contracts its services disclose; a browser-side quote alone does not establish the privacy of that deployment.
+
+### Reconcile the Asset Movements
+
+Clear the Network filter. Open **Faucet** and select **Refresh balances**. Record **Available** and **Locked**. If the input still appears locked or the output is missing, wait and refresh balances again. The balance and swap lists update separately. Reopen **Pools** and inspect a fresh `/api/v1/pools` response for the same `poolId`. Compare `reserves.baseReserve` and `reserves.quoteReserve` with your starting observations:
+
+| Observation | Before | After | Change |
+|---|---:|---:|---:|
+| Your dCBTC | 100.099 | 100.089 | −0.01 |
+| Your cUSDC | 0 | 996.00708 | +996.00708 |
+| Pool dCBTC | 10.001 | 10.011 | +0.01 |
+| Pool cUSDC | 1000100 | 999103.99292 | −996.00708 |
+
+Your input matches the pool’s increase. Your output matches the pool’s decrease. The `0.00003 dCBTC` fee stays in the pool as part of the `0.01 dCBTC` input.
+
+In the same `/api/v1/pools` response, compare `reserves.lpTokenSupply` and `reserves.lockedSupply` with your baseline: both stay unchanged by this swap. Trading changes reserves without minting or burning LP tokens. Deposits and withdrawals change redeemable LP supply through their own workflows.
+
+In Network, filter by `swaps/snapshot` and reopen **View pool** for dCBTC/cUSDC. Wait for a new successful response for your pool. Check that its reserves match the updated values above before comparing `stateCid`. With no intervening trade, this ID matches `settlement.stateCid` and differs from the snapshot you recorded before authorization.
+
+Compare the three pool contracts after a trade.
+
+| Contract | Purpose | What This Trade Shows |
+|---|---|---|
+| `Pool` | Stable pool identity and instruments. | The API’s `poolId` is still the same contract ID. |
+| `PoolConfig` | Current fee, registry factories, and operator. | A trade uses the configuration; changing configuration is a separate governance action. |
+| `PoolState` | Current reserves, LP supply, and reserve-holding identifiers. | Successful settlement consumes the old state and produces the successor identified by `stateCid`. |
+
+A fee change can replace `PoolConfig` while leaving `PoolState` unchanged. Matching a cached `stateCid` therefore does not establish that an old fee or configuration is still valid. The swap review monitors the reserve state and fee; a new authorization obtains configuration context again.
+
+When building a settlement worker, retain the pool identity and obtain current configuration, state, and holding references for each attempt. A stale consumed contract ID cannot be reused as though it were a mutable database row. The reference implementation serializes settlement attempts per pool and reconciles uncertain submissions before retrying. The API’s outcome is the application’s account of the ledger result; the optional ledger section shows where to inspect the receipt directly.
+
+## Understand Recovery
+
+A recorded swap can remain queued while its input is locked. A settlement deadline bounds how long the committed allocation can be used. After that deadline, the trader can withdraw an open allocation to release its funds; the deadline passing does not itself perform the withdrawal. See the [Token Standard V2 allocation rules](https://docs.canton.network/sdks-tools/api-reference/splice-daml/splice-api-token-allocation-v2/splice-api-token-allocationv2).
+
+Open the request in **Swaps**. While it’s queued, the input is **Locked** and the receipt permission is **Open**. After the deadline you can select **Withdraw** for the input and **Release receipt permission** for the receiving leg.
+
+Recovery has two separate actions: withdrawing the input changes it to **Returned**, and releasing the receipt permission changes it to **Released**. Each requires wallet approval. A settled trade instead shows **Paid** and **Received**.
+
+The trader’s post-deadline exit is a token-registry operation and does not require an active pool-access grant. It is distinct from the venue operator’s cancellation path, which can return eligible rejected requests before their deadline through its delegation. An application must reconcile the request’s actual outcome before choosing settlement, cancellation, or withdrawal.
+
+You can complete the main tutorial without deliberately creating a stalled swap. The [optional recovery exercise](#recover-a-stalled-swap-optional) lets you observe this lifecycle yourself.
+
+## Apply What You Learned
+
+Return to the dCBTC/cUSDC pool. Before reviewing another swap, predict what changes when you pay `100 cUSDC` to receive dCBTC:
+
+1. Which of your balances increases, and which decreases?
+2. Which pool reserve increases?
+3. At the same 0.3% fee, how much of your input is used in the price calculation?
+4. Which evidence will distinguish this trade from your first request?
+
+Select **Switch direction** and enter `100` under **You pay** for cUSDC. Keep the `0.5%` tolerance and `600`-second deadline. Review and authorize the swap. Clear your previous search if necessary. Repeat the UI and API checks using the new request identifier. Keep a separate [trade record](#keep-a-trade-record) for this request.
+
+### Check Your Prediction
+
+For the reverse trade, the fee leaves `99.7 cUSDC` for the price calculation.
+
+```text
+Output = round down to 6 decimals:
+  10.011 × 99.7 / (999103.99292 + 99.7)
+  = 0.000998 dCBTC
+
+Minimum = round up to 6 decimals:
+  0.000998 × 0.995
+  = 0.000994 dCBTC
+
+Fee = 100 × 0.003 = 0.3 cUSDC
+```
+
+Your resulting available balances are `100.089998 dCBTC` and `896.00708 cUSDC`. The pool holds `10.010002 dCBTC` and `999203.99292 cUSDC`. The request, allocations, receipt, and resulting pool state have their own identifiers.
+
+Compare the API entries for both trades. The `poolId` stays the same, while each successful settlement identifies its successor `stateCid`. Check that each request still names the grant you inspected. The same grant lets the trader use the pool again.
+
+If your starting reserves differ, use your actual reserves for the calculation and your recorded amounts for every check, including the inspector.
+
+### Find the Boundaries You Would Reuse
+
+Open the checkout in your editor and trace the request you just performed.
+
+1. In `app/shared/src/api/swaps.ts`, find `createSwapExercise`. Identify the target `contractId`, `choice`, and `choiceArgument`. Match the grant and configuration to your recorded authorization response, and the terms to your swap entry.
+2. In `app/client/src/wallets/cip103-wallet.ts`, find `approveCip103Request`. Identify the party in `actAs`, the grant checks, and the attached `disclosedContracts`. Then find `approveCip103Swap` for the deadline checks and selection of one input holding. The disclosure supplies contract data; the grant’s controller still determines whose authority the choice requires.
+3. In `app/contracts/daml/Pool.daml`, find `PoolAccess_RequestSwap`. Identify its controller, the party that must authorize the choice, and the function it calls. Explain which contract remains available for the next request and which two allocation identifiers the application must retain.
+
+Your trace should connect a command on the trader’s `PoolAccess` grant to wallet approval as that trader, followed by the funded input allocation and receipt-only output allocation. The grant’s nonconsuming choice preserves access for future requests. The operator later advances a separate settlement workflow through its delegation.
+
+The client constructs the request, the wallet obtains approval and submits it, and the backend tracks the outcome. The contracts enforce permissions and move the assets. To change the default tolerance, edit the client. To change a pool fee, use the configuration choice controlled by `dvv`.
+
+## Add a Trade Inspector
+
+Add an inspector to the **Swap request** dialog. It shows the full identifiers and checks whether the received amount meets the approved minimum. Use the two trades you’ve already completed to check it.
+
+The existing `SwapActivity` loads your requests through `client.swaps.listOwnSwapRequests`. That client supplies the authentication token for each API read. The inspector receives one of those records and its pool metadata, so it can reuse the activity’s search, pagination, refresh and recovery handling. Opening the inspector reads the loaded evidence without asking the wallet to authorize another transaction.
+
+### Create the Component
+
+Keep the stack running and open your tutorial checkout in your editor. From the `app/` directory, create `frontend/src/features/pools/TradeInspector.tsx` with these complete contents:
+
+```tsx title="TradeInspector.tsx"
+import type { PoolSummary, SwapRequest } from '@canton-dex/client';
+import { isAtLeastMinimum } from '@canton-dex/shared';
+import { useState } from 'react';
+import { DefinitionList } from './DefinitionList';
+import { getSwapLegs, getSwapSettlement } from './helpers';
+
+/** Explains one recorded request using the evidence already loaded by swap activity. */
+export function TradeInspector({ swap, pool }: { swap: SwapRequest; pool?: PoolSummary | undefined }) {
+  const [expanded, setExpanded] = useState(false);
+  const matchedPool = pool?.poolId === swap.poolId ? pool : undefined;
+  const { amountIn, minOut, payout, legs } = getSwapLegs(swap, matchedPool);
+  const { label, reason } = getSwapSettlement(swap);
+  const settled = swap.settlement?.outcome === 'settled' ? swap.settlement : undefined;
+
+  return (
+    <details className="min-w-0 rounded-xl border p-4" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium">Inspect trade evidence</summary>
+      {expanded && (
+        <div className="mt-4 grid min-w-0 gap-4">
+          <p className="text-sm">
+            Venue API evidence for this recorded request. This is not an independent read of its ledger receipt.
+          </p>
+          <DefinitionList
+            label="Trade outcome"
+            rows={[
+              ['Request', 'Recorded'],
+              ['Settlement', label],
+              ['Direction', swap.terms.direction],
+              ['Input amount', amountIn],
+              ['Approved minimum', minOut],
+              ...legs.map(
+                ({ leg, state }) => [leg === 'input' ? 'Input allocation' : 'Receipt permission', state] as const,
+              ),
+              ['Received amount', payout?.amountOut ?? 'No settled output recorded'],
+              [
+                'Minimum check',
+                settled
+                  ? isAtLeastMinimum(settled.amountOut, swap.terms.minOut)
+                    ? 'Met'
+                    : 'Below the approved minimum; inspect the API record.'
+                  : 'Not applicable: no settled output',
+              ],
+              ...(reason ? ([['Reason', reason]] as const) : []),
+            ]}
+          />
+          {!matchedPool && (
+            <p className="text-sm">Pool metadata is unavailable. Amounts use the pool's base and quote roles.</p>
+          )}
+          <DefinitionList
+            label="Full trade identifiers"
+            valueClassName="font-mono text-xs"
+            rows={[
+              ['Request reference', swap.terms.requestId],
+              ['Trader party', swap.partyId],
+              ['Pool contract', swap.poolId],
+              ['Access grant', swap.grantCid],
+              ['Input allocation ID', swap.inputAllocation],
+              ['Output allocation ID', swap.outputAllocation],
+              ...(settled
+                ? ([
+                    ['Swap receipt ID', settled.receiptCid],
+                    ['Ledger update ID', settled.updateId],
+                    ['Resulting pool state ID', settled.stateCid],
+                  ] as const)
+                : []),
+            ]}
+          />
+          {settled && (
+            <p className="text-sm">
+              This resulting state belongs to this settlement. Later trades can replace the pool's current state without
+              changing this recorded result.
+            </p>
+          )}
+          <p className="pool-caption">
+            Close this dialog and select Refresh in Swaps to get the latest result.
+          </p>
+        </div>
+      )}
+    </details>
+  );
+}
+```
+
+`SwapRequest` gives the component the recorded terms and allocation identifiers. Its settlement type has several possible outcomes. Checking `outcome === 'settled'` makes the payout, receipt and ledger-update fields available in that branch. An absent settlement, an in-progress settlement and returned funds need different displays.
+
+`getSwapSettlement` and `getSwapLegs` reuse the application’s interpretation of settlement and recovery evidence, including separate input and receipt-permission states. `isAtLeastMinimum` compares decimal amounts numerically. Comparing the strings directly would put `"10"` below `"9"`; converting them to floating-point numbers can lose precision. Keep the reference implementation’s decimal representation through the comparison.
+
+The pool metadata supplies the asset labels for each direction. If that metadata is unavailable or belongs to another pool, the component displays base/quote roles instead of assigning an unsupported symbol. The full `poolId` remains available for correlation.
+
+### Connect It to Swap Activity
+
+Open `frontend/src/features/pools/SwapActivity.tsx` and make three additions.
+
+1. Add this import after the `useTimeReached` import.
+
+   ```tsx
+   import { TradeInspector } from './TradeInspector';
+   ```
+
+2. In `SwapActivityRequest`, immediately after `</SettlementResult>` and before the section headed **Allocations**, insert this line.
+
+   ```tsx
+   <TradeInspector swap={evidenced} pool={pool} />
+   ```
+
+   Pass `evidenced` to keep settlement and recovery results already observed for this request when a later read lags behind.
+
+3. In the exported `SwapActivity` function, insert this block immediately **before** the line that starts with `{pending && !results && (`. Keep it outside the loading condition.
+
+   ```tsx
+   {failure && results && (
+     <p role="status">Showing previously loaded swap evidence. The latest read failed.</p>
+   )}
+   ```
+
+   The list can retain earlier results after a failed read. This notice keeps those results visible while identifying that the latest refresh failed. The existing error banner and retry action remain in place.
+
+From `app/`, run the following command to check the edited front-end inside the running container.
+
+```bash
+COMPOSE_PROJECT_NAME=g16-tutorial ./scripts/compose.sh exec -T frontend npm run build
+```
+
+The command runs the TypeScript check and creates a production bundle. The development server reads the mounted `frontend/src` directory. When the build succeeds, return to **Swaps** in the browser. If you reload the page, reconnect the wallet before any later wallet action.
+
+### Verify Your Inspector
+
+1. Open **Account → Swaps**, enter the first request reference, and select **Search**. Open the reference in the **Request** column and expand **Inspect trade evidence**. Match the full request ID and both allocation IDs with your notes. Use **Load more** if needed.
+2. Compare the trader party, pool, grant, direction and two allocation IDs with the API checkpoint. For the first trade, the input is `0.01 dCBTC`, the minimum is `991.027045 cUSDC`, and the received amount is `996.00708 cUSDC`. **Minimum check** is **Met**.
+3. Match **Swap receipt ID**, **Ledger update ID** and **Resulting pool state ID** with the settled API entry. These values describe the venue’s recorded result. Independent receipt inspection remains the optional ledger exercise below.
+4. Find the reverse trade by its own reference. Its input is `100 cUSDC`, its minimum is `0.000994 dCBTC`, and its received amount is `0.000998 dCBTC`. The pool is the same; the request, allocations and receipt differ.
+5. Reopen the first trade. It remains **Settled** even though the reverse trade advanced the pool state. Its resulting state belongs to that historical settlement. Equality with the latest pool snapshot is not a condition for its success.
+6. Close the dialog and select **Refresh** in **Swaps**. Inspect the matching API response again. While the request stays in the loaded list, the app can retain a final settlement or recovery result when a later response lags behind. Reading the inspector requires no wallet approval.
+
+Use these checks to interpret other results.
+
+| Observation | Interpretation |
+|---|---|
+| **Recorded** with **Queued**, **Settlement in progress**, **Deferred**, or **Not settled** | The request exists. You have no evidence of a successful payout yet. |
+| **Settled**, with **Minimum check: Met** | The venue reports a completed settlement whose payout meets the request’s minimum. Retain the receipt and update references. |
+| **Withdrawn** with one allocation still open | One recovery leg has completed. Inspect the other leg before treating recovery as complete. |
+| **Return in progress** or **Funds returned** | The venue reports its cancellation/return path, not a successful swap payout. |
+| **No matching swaps** | This search found no record. It does not establish that a possibly submitted request failed; reconcile its existing reference. |
+| An error and **Showing previously loaded swap evidence** | The latest read failed. The visible record is retained evidence; retry the read to obtain an update. |
+
+These are interpretations of the data, not extra failures you need to create. The two successful trades check the live inspector; the optional recovery exercise lets you observe the two recovery legs.
+
+### Reuse the Integration Pattern
+
+This extension consumes the application’s read model: authenticated requests provide typed records, and the component interprets their evidence. A standalone client also needs its own access-token provider. A trading client additionally needs the reviewed terms, wallet approval, persisted request identity and reconciliation demonstrated by the existing request flow.
+
+For another registry or participant, check the [token and disclosure requirements](/canton/dex/architecture#token-standard-v2). Before adding deposits or withdrawals, trace their [allocation and LP supply changes](/canton/dex/flows#request-and-settlement-choices). A swap leaves LP supply unchanged.
+
+## Stop or Reset the Exercise
+
+Complete any optional practice below before stopping. From this checkout’s `app/` directory, stop only the tutorial’s stack:
+
+```bash
+COMPOSE_PROJECT_NAME=g16-tutorial make docker-stop
+```
+
+This preserves the volumes. Restart with the same project name to keep your trades, balances, and pool state:
+
+```bash
+COMPOSE_PROJECT_NAME=g16-tutorial make docker-run
+```
+
+Reconnect the wallet after restarting.
+
+<Callout type="warn">
+This reset deletes this exercise’s persisted ledger, database, and wallet state. Use it only when you want to discard the tutorial data.
+</Callout>
+
+```bash
+COMPOSE_PROJECT_NAME=g16-tutorial make docker-clean
+```
+
+Starting again after a reset restores the seeded balances and pools. Discover the new party and pool identifiers instead of reusing your notes from the previous instance. The reset keeps Docker images, the build cache, and your source edits.
+
+## Recover a Stalled Swap (Optional)
+
+Keep the stack running. This exercise uses the cUSDC you received, two separate browser sessions, and the settlement deadline. Record fresh balances, reserves, and the current snapshot’s `stateCid` before you begin, using the Network procedure above. If you completed the reverse trade, use its resulting state as your baseline.
+
+Use your existing browser as bob. In a separate browser profile or private window, open the DEX and sign in as `operator` with password `operator-local`. Open the same dCBTC/cUSDC pool in both sessions.
+
+1. As bob, prepare a `100 cUSDC` to dCBTC swap with a `600`-second deadline. Review it and select **Authorize swap**.
+2. Keep the Wallet Gateway’s pending approval open. Leave **Approve** untouched while you switch to the operator session.
+3. In the operator session, select **Pause pool**, then **Confirm pause**. Wait for **Paused**.
+4. Return to bob’s pending wallet activity and approve. Open the resulting request in swap activity.
+5. Observe **Queued**, input **Locked**, and receipt **Open**. Your available cUSDC is lower by 100 and the locked amount is higher by 100. The pool’s reserves remain at your baseline.
+6. Wait until after the displayed settlement deadline. If the wallet session expires, close the dialog, reconnect as bob, and reopen the same request. Select **Withdraw 100 cUSDC**, approve the wallet action, and check input **Returned**.
+7. Select **Release receipt permission**, approve, and check receipt **Released**. If either action reports **Your wallet session expired**, reconnect and retry only the leg that is still open.
+8. Verify that your available cUSDC is restored, the locked amount is cleared, and the pool’s reserves match your baseline. The request is **Withdrawn**.
+9. Return to the operator session, select **Resume pool**, and check that the pool is **Running**.
+10. Return to bob’s session and repeat the snapshot check. Inspect a fresh successful `/api/v1/swaps/snapshot` response. With no intervening trade, its `stateCid` matches your baseline.
+
+Open the wallet approval before pausing the pool. Pausing before reviewing a new swap disables **Review swap**. If approval completes before you pause, inspect that request’s actual outcome; a trade that has settled follows the successful path rather than this recovery exercise.
+
+The backend enforces the pause. It stops new reviews and settlement passes for this pool. A settlement already in flight can finish. The registry still lets you recover open allocations after the deadline.
+
+## Follow the Receipt to the Ledger (Optional)
+
+The API checkpoint gives you `settlement.receiptCid` and `settlement.updateId`. To investigate the receipt directly, continue with the official [JSON Ledger API tutorial](https://docs.canton.network/appdev/modules/m4-json-api-tutorial). This extension assumes you can make authenticated ledger reads for your trader party; the tutorial’s [authentication section](https://docs.canton.network/appdev/modules/m4-json-api-tutorial#use-the-json-ledger-api-with-authentication) explains tokens and party-reading rights. The DEX fixture’s participant JSON API is exposed at `http://localhost:3975`.
+
+The relevant reads are `/v2/state/ledger-end` followed by `/v2/state/active-contracts` at that offset, using `eventFormat.filtersByParty` for your full party identifier. In the result, the contract whose `contractId` equals `settlement.receiptCid` contains the trade’s `SwapReceipt` payload.
+
+Compare its request and allocation identifiers, terms, and received amount with the API entry. Pay particular attention to the two state fields:
+
+| Field | State It Identifies |
+|---|---|
+| Ledger `SwapReceipt.stateCid` | The pool state consumed at the start of the settlement batch. In this isolated, single-trade example, it matches the before-trade review. |
+| Application API `settlement.stateCid` | The resulting pool state, matching the after-trade snapshot. |
+
+In a [batch with multiple swaps](/canton/dex/architecture#batch-settlement), later swaps use the reserves left by earlier swaps. Every receipt still cites the batch’s starting state. Use the [pool contract](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Pool.daml) to look up the receipt fields.
+
+## Next Steps
+
+<Cards>
+
+  <Card title="DEX Integration" href="/canton/dex/integration">Connect a wallet, submit a request, and check settlement in your own client.</Card>
+
+  <Card title="Token Standard V2" href="/canton/library/token">Review the holdings, allocations and registry factories that fund and settle each swap.</Card>
+
+  <Card title="Reference Implementations" href="/canton/reference-implementations">Compare the DEX with the other application patterns in the catalog.</Card>
+
+</Cards>
