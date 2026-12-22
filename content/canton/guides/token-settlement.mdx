@@ -13,41 +13,28 @@ Alice wants to deliver 10 TOK only as part of the agreed exchange for 40 USDX. B
 
 Once both allocations exist, the exchange submits them with the two transfer legs to the settlement factory. The factory requires authorization for both the sending and receiving side of every leg. When settlement succeeds, both assets move in one transaction; a failed batch delivers neither. Creating an allocation alone does not complete the trade or guarantee that the exchange will submit it.
 
-This tutorial follows the `demoDvpSettlement` script in [Trading.daml](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml). You will trace its allocation and settlement choices, run the complete example package, and inspect the resulting holdings.
+This tutorial follows the `demoDvpSettlement` script in [Trading.daml](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml). You will trace its allocation and settlement choices, run the complete example package, and inspect the resulting holdings.
 
 Both instruments use one OpenZeppelin registry and one admin. This example does not establish a settlement path across different admins or implement a DEX.
 
-The example follows that sequence: agree on the legs, allocate each trader's funding, then settle and inspect the resulting holdings. You will also examine a failed attempt that supplies only Alice's allocation. A separate script introduces [iterated settlement](#explore-iterated-settlement) as an optional continuation with broader executor authority.
+You will also examine a failed attempt that supplies only Alice's allocation. A separate script introduces [iterated settlement](#explore-iterated-settlement) as an optional continuation with broader executor authority.
 
 ## Prepare the Example
 
-<Callout title="Before You Start">
+This guide assumes familiarity with Daml parties, templates, choices and Daml Script. For the contracts involved, see [Token Standard V2](/canton/library/token).
 
-- **Daml knowledge:** parties, templates, choices and Daml Script. For the token component's contracts and responsibilities, see [Token Standard V2](/canton/library/token).
-- **Toolchain:** JDK 21 or later and DPM with Daml SDK 3.5.8, from the [Get Started prerequisites](/canton/get-started#prerequisites). The packages target Daml-LF 2.1.
-- **Dependencies:** The [trading example’s manifest](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-trading-test/daml.yaml) uses the `0.1.0` token packages built from source. It also lists `daml-script` and the vendor DARs. You can skip the application and sandbox setup in Get Started.
-- **Starting state:** each script in the package starts with a fresh in-process ledger. Holdings from another script or tutorial are not inputs to this trade.
+[Prepare the token examples](/canton/get-started#prepare-the-token-examples) or reuse `token-examples/token-cip112-trading-test/` from [issuance](/canton/guides/issue-a-token). The scripts share the released Token DARs (`1.0.0`). Each starts on a fresh in-process ledger, so you don’t need holdings from another guide.
 
-</Callout>
-
-Reuse your `canton-contracts` clone from [Get Started](/canton/get-started#use-the-released-token-dars). If you don’t have one yet, run the following command.
+From `token-examples/token-cip112-trading-test/`, build the package and run its scripts.
 
 ```bash
-git clone https://github.com/OpenZeppelin/canton-contracts.git
+dpm build
+dpm test
 ```
 
-In `canton-contracts/`, open <span className="wrap-anywhere">`examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml`</span>. The excerpts below are reading aids from that complete file, not standalone scripts.
+Follow along in [`Trading.daml`](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml#L212-L240) under `daml/OpenZeppelin/Examples/Token/Cip112/`. The excerpts below come from that file.
 
-From the `canton-contracts/` root, [build and test the trading example](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/examples/token/token-cip112-trading-test/README.md#build-and-run).
-
-```bash
-DAML_PACKAGE=examples/token/token-cip112-trading-test dpm build
-DAML_PACKAGE=examples/token/token-cip112-trading-test dpm test --all
-```
-
-The test command runs all scripts in the package.
-
-**Checkpoint.** Look for `demoDvpSettlement: ok, 5 active contracts, 10 transactions.` A pass means the Alice-only settlement failed as required and the final amount assertions held; [Verify Amounts and Spendability Separately](#verify-amounts-and-spendability-separately) shows how to inspect the locks and archived contracts behind it.
+**Checkpoint.** Look for `demoDvpSettlement: ok, 5 active contracts, 10 transactions.` The script checks that Alice’s allocation alone cannot settle the trade and that final amounts match. [Inspect locks and archived contracts](#verify-amounts-and-spendability-separately) separately.
 
 The token implementation packages use `v1` in their names, but their token interfaces implement Token Standard V2. These version labels refer to different things.
 
@@ -144,7 +131,7 @@ For this trade, the expected holdings progression is:
 
 Funding is calculated per instrument. Alice’s incoming USDX does not fund her outgoing TOK.
 
-Before calling `completedCid`, read `result.authorizerChangeCids` alongside `result.output` on the [allocation instruction result](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Allocation.daml#L293-L331). Alice gets 5 TOK in change and Bob gets 10 USDX. The helper extracts only `allocationCid` from `AllocationInstructionResult_Completed`.
+Before calling `completedCid`, read `result.authorizerChangeCids` alongside `result.output` on the [allocation instruction result](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-utils-1.0.0/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Allocation.daml#L291-L329). Alice gets 5 TOK in change and Bob gets 10 USDX. The helper extracts only `allocationCid` from `AllocationInstructionResult_Completed`.
 
 Disclose the locked holdings in the allocation’s `holdingCids`. Funding already consumed `aliceTok` and `bobUsd`.
 
@@ -173,7 +160,7 @@ This privileged helper stands in for a registry service. An application must pro
 
 Disclosure supplies contract data and read access. It does not grant executor signing authority. The exchange still submits under its own authority as an executor named by the settlement.
 
-Applications must also select trusted templates and package IDs and the intended rules contract. An interface view’s labels do not establish that a contract belongs to the trusted registry. See the integration guide’s [topology requirements](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#topology) and Canton’s [explicit contract disclosure documentation](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure).
+Applications must also select trusted templates and package IDs and the intended rules contract. An interface view’s labels do not establish that a contract belongs to the trusted registry. See the integration guide’s [topology requirements](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#topology) and Canton’s [explicit contract disclosure documentation](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure).
 
 ## Submit the Atomic Batch
 
@@ -237,32 +224,32 @@ After running the package, check the result for `demoDvpSettlement`. A passing r
 
 ### Inspect Settlement From the Terminal
 
-From the `canton-contracts/` root, rerun just this script and save both reports.
+From `token-examples/token-cip112-trading-test/`, rerun just this script and save both reports.
 
 ```bash
-DAML_PACKAGE=examples/token/token-cip112-trading-test dpm test \
+dpm test \
   --test-pattern demoDvpSettlement \
   --table-output dvp-holdings \
   --transactions-output dvp-transactions
 ```
 
-Open these files under `examples/token/token-cip112-trading-test/`.
+Open both reports in the trading package directory. Compare contract IDs from the same run. Equal amounts can belong to different contracts.
 
-- **Holdings.** In `dvp-holdings/table-demoDvpSettlement.html`, find the active `TokenHolding` rows. Alice has 5 TOK and 40 USDX. Bob has 10 TOK and 10 USDX. Each row shows `none` under `holding.lock`.
-- **Transactions.** In `dvp-transactions/transaction-demoDvpSettlement.html`, match each allocation’s `state.lockedHoldingCids` to the funding IDs. Trace the original inputs, locked holdings and allocations to their archive events. Compare IDs within the same run. Equal amounts can belong to different contracts.
+- **Holdings.** In `dvp-holdings/table-demoDvpSettlement.html`, find the active `TokenHolding` rows. Alice has 5 TOK and 40 USDX. Bob has 10 TOK and 10 USDX. Each row shows `none` under `holding.lock`. In the archived `TokenAllocation` rows, match `state.lockedHoldingCids` to the IDs of the locked `TokenHolding` contracts.
+- **Transactions.** In `dvp-transactions/transaction-demoDvpSettlement.html`, trace the original inputs, locked holdings and allocations to their archive events.
 
 In [VS Code](https://docs.canton.network/appdev/modules/m3-testing#run-a-script-in-vs-code), you can instead open **Script results** above `demoDvpSettlement` in `Trading.daml`. Enable **Show archived** and use **Show transaction view**. This runs the script on a fresh ledger.
 
 ### Track the Payouts in Your Application
 
-Save the [batch result](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Allocation.daml#L378-L421). The demo discards it. Read `allocationSettleResults` in input order.
+The demo discards the batch result. In your application, [read `allocationSettleResults` in input order](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/test/token-cip112-v1-test/daml/OpenZeppelin/Token/Cip112/V1/Test/Sandbox.daml#L197-L216).
 
-- Read `authorizerHoldingCids` on each result. Alice receives 40 USDX and Bob receives 10 TOK.
+- Read `authorizerHoldingCids` on [each allocation result](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-utils-1.0.0/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Allocation.daml#L376-L420). Alice receives 40 USDX and Bob receives 10 TOK.
 - In each `AllocationResult_Settled` output, `nextIterationAllocationCid = None` means there’s no successor.
 
 The allocation’s `holdingCids` identify the earlier locked inputs.
 
-Verify movement against `inputHoldingCids` and `outputHoldingCids` in each [`EventLog_HoldingsChange`](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Holding.daml#L470-L475). Callers can supply leg IDs and metadata.
+Verify movement against `inputHoldingCids` and `outputHoldingCids` in each [`EventLog_HoldingsChange`](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-utils-1.0.0/packages/token/token-cip112-utils/daml/OpenZeppelin/Token/Cip112/Utils/Holding.daml#L468-L473). Callers can supply leg IDs and metadata.
 
 ## Handle Deadlines and Recovery
 
@@ -284,9 +271,9 @@ Time passing does not submit a transaction or return funds automatically. Choose
 - **The workflow has expired.** The admin has a separate expiry and cleanup path. Its behavior depends on whether funding is still locked or has already been recovered.
 - **An observer is no longer hosted or its participant no longer vets the packages.** Choices on the pending allocation can be blocked. After lock expiry, owner unlock can recover funding, but still depends on the required account parties and admin participants.
 
-Commitment restricts withdrawal; it does not guarantee settlement progress. Use the integration guide’s [expiry and cleanup instructions](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#expiry-and-cleanup) for the exact choices and cleanup flags.
+Commitment restricts withdrawal; it does not guarantee settlement progress. Use the integration guide’s [expiry and cleanup instructions](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#expiry-and-cleanup) for the exact choices and cleanup flags.
 
-If a submission’s outcome is uncertain, reconcile it before creating another allocation. The settlement ID does not prevent duplicates. Reusing consumed inputs fails, but selecting other holdings can lock funding again for the same trade. Follow [Retrying an allocation](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md#retrying-an-allocation), including command deduplication and transaction-history checks.
+If a submission’s outcome is uncertain, reconcile it before creating another allocation. The settlement ID does not prevent duplicates. Reusing consumed inputs fails, but selecting other holdings can lock funding again for the same trade. Follow [Retrying an allocation](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#retrying-an-allocation), including command deduplication and transaction-history checks.
 
 ## Explore Iterated Settlement
 
@@ -344,7 +331,7 @@ Each successful fill is its own atomic transaction. Failure of a later batch doe
 
 The example provides the ledger interaction through its helpers. An application must additionally supply trade formation and coordination, trusted contract selection, factory discovery, recipient-scoped funding disclosures, executor operation, submission recovery, and holdings reconciliation.
 
-Use the [integration guide](https://github.com/OpenZeppelin/canton-contracts/blob/2c3260cd6b32af050f16992bd64bfde9e08b35d2/packages/token/token-cip112-v1/integration-guide.md) to design those services. Its topology, retry, and cleanup requirements apply beyond the successful trade. This single-admin example does not establish cross-admin compatibility, external-leg safety, or guaranteed settlement progress.
+Use the [integration guide](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md) to design those services. Its topology, retry, and cleanup requirements apply beyond the successful trade. This single-admin example does not establish cross-admin compatibility, external-leg safety, or guaranteed settlement progress.
 
 ## Next Steps
 
