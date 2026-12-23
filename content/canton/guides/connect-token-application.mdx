@@ -1,0 +1,217 @@
+---
+title: Connect a Token Application to a Wallet
+description: Connect registry context, wallet authorization, and committed token results across your application services.
+---
+
+A token action crosses several services before an application can report that value moved. The registry supplies the contracts and context needed for the action. The wallet obtains the account parties' authorization and submits the command. The participant commits the transaction, and the application follows its result into holdings and events.
+
+Use this guide to design those handoffs for an existing OpenZeppelin Token Standard V2 asset. The token contracts enforce the on-ledger transitions; you implement the registry service, wallet integration, and application state tracking around them.
+
+<Callout title="Before You Start">
+
+- **Starting state:** a deployed OpenZeppelin Token Standard V2 asset and a funded sender. Get the registry service URL and instrument admin from the operator.
+- **Submission rights:** a participant user authorized to submit for the relevant parties.
+- **Packages:** participants with the exact token packages the registry uses; the package integration guide in the next section covers deployment and topology.
+- **Optional example:** the Wallet Gateway example pins its own Wallet Gateway and SDK versions, listed in its section.
+
+</Callout>
+
+To practice the contract flow locally, [issue and transfer a token](/canton/guides/issue-a-token). That test starts no registry HTTP service. Its contract IDs belong to the test ledger.
+
+## Prepare the Participants and Actors
+
+Use the [package integration guide](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#topology) for package deployment and topology requirements.
+
+The registry operator hosts the admin and supplies `TokenRules` by explicit disclosure. Wallets submit account actions. A settlement application hosts the executors that later settle allocations. If an account's provider differs from its owner, arrange for both to authorize its operations and for the provider to remain available.
+
+The operator normally maintains one `TokenRules` per registry configuration. This is an operating convention: the ledger permits the admin to create several. Your registry service must consistently select the intended configuration.
+
+The read and authorization paths have different jobs. A disclosed contract lets a participant read an input it otherwise cannot see. The choice still requires its controllers' authority. See [Explicit Contract Disclosure](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure) for the read-delegation mechanism.
+
+## Build the Registry Response Around the Action
+
+The [Transfer Instruction V2 API](https://docs.canton.network/reference/splice-transfer-instruction-v2-api/post-registrytransfer-instructionv2transfer-factory) returns `factoryId`, `transferKind`, and `choiceContext` from a transfer-factory request. Use `factoryId` as the target; read context and disclosures from `choiceContext.choiceContextData` and `choiceContext.disclosedContracts`. Acceptance-context responses return those last two fields directly. Obtain context for subsequent actions as well as factory calls.
+
+With the default OpenZeppelin V2 templates, each action requires different inputs.
+
+<div className="[&_td]:align-top">
+
+| Action | Registry-Supplied Read Inputs | Authorizing Parties |
+|---|---|---|
+| Create a transfer or allocation | Intended `TokenRules` and action context | Account parties required by the factory choice |
+| Accept or reject a transfer instruction | Locked holdings in `transfer.inputHoldingCids`, plus required context | Receiver account parties |
+| Settle a batch | Intended `TokenRules`, locked holdings in each allocation's `holdingCids`, and required context | Settlement executors |
+| Cancel an allocation as an executor | Locked holdings in the allocation's `holdingCids` and required context | Settlement executors |
+
+</div>
+
+Authenticate the requester and entitle each funding response to that pending contract's receiver account parties or settlement executors. A disclosed holding reveals its account, amount, and lock context to the recipient, who can retain that data. The service must enforce this boundary before returning the disclosure. The [topology contract](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#topology) defines these responsibilities; an HTTP adapter remains part of your application.
+
+Before exercising an interface choice, verify the pending contract belongs to the registry's trusted template and package. For the default implementation, select `TokenTransferInstruction` or `TokenAllocation`. An interface view can report a familiar instrument and account even when another template implements it.
+
+## Follow a Transfer Through Acceptance
+
+1. Select the sender's current input holdings and request the transfer factory context. Submit `TransferFactory_Transfer` with the sender account parties as actors and the intended rules disclosed.
+2. Read the committed exercise result. In this implementation, the transfer completes in one step when the actors also cover the receiver's account parties. Otherwise it creates a pending instruction. Record that instruction's ID and show the transfer as awaiting acceptance.
+3. The receiver’s wallet verifies the pending instruction’s template and requests the acceptance context and disclosures for `transfer.inputHoldingCids`. The receiver account parties authorize `TransferInstruction_Accept`. Acceptance requires ledger time strictly before `executeBefore`, even if the instruction is still active.
+4. Read `output` on the committed result. For `TransferInstructionResult_Completed`, follow `receiverHoldingCids` to the receiver’s new holdings.
+
+**Checkpoint.** The committed result of `TransferFactory_Transfer` is either a completed transfer or a pending instruction whose ID you recorded. After acceptance, the receiver's holdings include the holding IDs the acceptance result returns. If a submission is rejected or times out, follow [Track Completion and Recover Without Duplicating Work](#track-completion-and-recover-without-duplicating-work) before submitting again.
+
+- **One step.** The receiver’s account parties see the sender’s inputs and change. Fund the exact amount to avoid change.
+- **Two steps.** The receiver sees the disclosed account, amount, and lock context. The instruction alone doesn’t reveal change. The admin and sender’s account parties still see it, even as receivers. The sender witnesses the new holding in the [acceptance transaction](/canton/guides/issue-a-token#accept-with-the-funding-disclosure).
+
+See [transfer patterns](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#two-step-and-one-step-transfers) for the actor and visibility rules.
+
+## Map Acceptance Context Into a Wallet Command
+
+Your registry adapter supplies the inputs a wallet needs to accept a pending transfer on the default OpenZeppelin templates. This mapping was checked against the source. It covers the adapter fields only and has not been tested in a live HTTP integration.
+
+Start with a live, trusted `TokenTransferInstruction` addressed to a basic receiver account and an authenticated wallet authorized for that receiver. The example uses one `receiverParty`; an account with a separate provider also requires that provider's authority.
+
+### 1. Select the Instrument
+
+Resolve the instruction's instrument admin to a configured, trusted registry URL. Use the [Token Metadata Service](https://docs.canton.network/reference/splice-token-metadata-service/get-registrymetadatav1info):
+
+<div className="[&_code]:whitespace-normal [&_code]:break-words">
+
+1. **Check the registry.** Request `GET /registry/metadata/v1/info`. Match `adminId` to `transfer.instrumentId.admin`.
+2. **Read the instrument.** Request `GET /registry/metadata/v1/instruments/{instrumentId}` with `transfer.instrumentId.id`. Check the returned `id`; use `name`, `symbol`, and `decimals` for display and input.
+
+</div>
+
+Check the registry-wide and instrument-specific `supportedApis` maps for the action's interfaces. Their values are minor versions, not package IDs. Retain the admin/id pair as the asset identity: a symbol alone is not unique, and metadata neither proves a balance nor authorizes a transfer.
+
+This mapping uses the [Transfer Instruction V2 HTTP schema `1.0.0`](https://github.com/canton-network/splice/blob/0.8.3/token-standard/splice-api-token-transfer-instruction-v2/openapi/transfer-instruction-v2.yaml#L10) and [Token Metadata Service HTTP schema `1.2.0`](https://github.com/canton-network/splice/blob/0.8.3/token-standard/splice-api-token-metadata-v1/openapi/token-metadata-v1.yaml#L10). Both corresponding Daml packages are version `1.0.0`. Check the registry’s package IDs independently of the schema versions.
+
+### 2. Request Acceptance Context
+
+Verify the pending instruction's template and package before requesting its context:
+
+```http
+POST /registry/transfer-instruction/v2/{instructionCid}/choice-contexts/accept
+Content-Type: application/json
+
+{"meta": {}}
+```
+
+The adapter authenticates and entitles the receiver before returning disclosures for the current locked holdings in `transfer.inputHoldingCids`. The response has this shape; capitalized strings stand for actual ledger values:
+
+```json
+{
+  "choiceContextData": {"values": {}},
+  "disclosedContracts": [
+    {
+      "templateId": "ACTUAL_HOLDING_TEMPLATE_ID",
+      "contractId": "ACTUAL_LOCKED_HOLDING_ID",
+      "createdEventBlob": "ACTUAL_CREATED_EVENT_BLOB",
+      "synchronizerId": "ACTUAL_SYNCHRONIZER_ID"
+    }
+  ]
+}
+```
+
+Include every required locked holding, not the sender's already-consumed original inputs. Obtain real created-event blobs; do not construct them from debug payloads. Ordinary acceptance by the default templates uses empty context. Custom policies may need entries and additional disclosures, so forward the returned context unchanged.
+
+### 3. Construct and Submit the Command
+
+Let `acceptContext` be that successful response. Use the verified instruction ID as the target, the receiver as an actor, and the returned context as `extraArgs.context`:
+
+```javascript
+const command = {
+  ExerciseCommand: {
+    templateId:
+      '#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction',
+    contractId: instructionCid,
+    choice: 'TransferInstruction_Accept',
+    choiceArgument: {
+      actors: [receiverParty],
+      extraArgs: {
+        context: acceptContext.choiceContextData,
+        meta: { values: {} },
+      },
+    },
+  },
+};
+const disclosedContracts = acceptContext.disclosedContracts;
+```
+
+`templateId` here identifies the V2 interface. Request metadata maps to `extraArgs.meta.values`, empty in this example. Attach `disclosedContracts` at submission level, not inside the choice argument.
+
+Pass the command and disclosures to your configured wallet or participant client with its required user, command ID, synchronizer and authorization fields. An actor entry is not submission authority: a directly submitting participant user needs the receiver in `actAs`; an external-party wallet obtains the required signature through prepare/execute.
+
+**Checkpoint.** On successful acceptance, the default template sets `output` to `TransferInstructionResult_Completed` with `receiverHoldingCids`. Read the committed result and follow those IDs into the receiver's holdings before reporting completion. A context response or signing prompt is not a committed transfer. Reconcile uncertain submissions before retrying or replacing them.
+
+## Inspect a Wallet Gateway Allocation Flow
+
+The [Wallet Gateway example](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/wallet-gateway/README.md) follows a 25-token transfer through a settlement application.
+
+The gateway example runs separately from the [Token 1.0.0 examples](/canton/get-started#prepare-the-token-examples). Its [gateway manifest](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/wallet-gateway/package.json) specifies Wallet Gateway `1.8.1`. Its [Daml manifest](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/cip-exemplar/daml.yaml) specifies SDK `3.4.11`, LF `2.1` and its own vendored OpenZeppelin Token `0.1.0` DARs. Keep those dependencies together when running the gateway example.
+
+1. **Request.** The app creates an `AppAllocationRequest` for the sender’s 25-token leg. The receiver’s allocation authorizes receipt without locking funds.
+2. **Fund.** The wallet accepts a 40-token mint offer and passes the requested settlement and allocation specification to `AllocationFactory_Allocate`. It locks 25 and returns 15 as change. The demo selects the first new active allocation.
+3. **Accept.** `AllocationRequest_Accept` checks the requested account parties’ authority, consumes the request, and returns metadata. It neither creates nor verifies funding.
+4. **Settle.** The executor submits both allocations with the shared settlement and transfer leg. Settlement consumes both and delivers 25 tokens.
+
+The gateway uses separate `prepareExecute` calls for funding and acceptance. The demo saves settlement input after acceptance. The [in-memory script](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/cip-exemplar/daml/OpenZeppelin/Exemplar/Interop/WalletGateway.daml#L194-L219) combines both choices in one transaction.
+
+Before accepting, have your app match the committed allocation to the requested settlement, authorizer, and legs. Save its ID and settlement specification to avoid funding twice.
+
+- **Acceptance timed out.** [Check command completion and transaction history](#track-completion-and-recover-without-duplicating-work). Stop if the outcome is unknown.
+- **Acceptance rejected.** Fix the cause. Retry only acceptance, and only while the request is active and the matching allocation remains funded and eligible. Otherwise, reconcile the allocation first.
+
+The [request implementation](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/cip-exemplar/daml/OpenZeppelin/Exemplar/Interop/Cip0103Wallet.daml#L52) defines what acceptance changes. The [gateway flow](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/wallet-gateway/harness.mjs#L887-L918) carries the request's specification into the allocation and records its ID; the [settlement phase](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/cip-exemplar/daml/OpenZeppelin/Exemplar/Interop/WalletGateway.daml#L155) uses that allocation with the receiver's.
+
+The [gateway client](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/wallet-gateway/harness.mjs#L329) prepares a command, receives a `userUrl`, uses the user API to sign and execute it, and waits for the executed state. Its programmatic approval drives an engineering example. In a user-facing application, connect the returned URL to the wallet's consent flow before expecting execution.
+
+This excerpt from the example's [verification phase](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/cip-exemplar/daml/OpenZeppelin/Exemplar/Interop/WalletGateway.daml#L185) expresses the expected balance changes relative to the captured starting balances:
+
+```daml
+  receiverBalance <- erc20BalanceOf input.admin (basicAccount input.receiver)
+  receiverBalance - input.baselineReceiverBalance === gatewayTransferAmount
+  walletBalance <- erc20BalanceOf input.admin (basicAccount input.wallet)
+  walletBalance - input.baselineWalletBalance === gatewayMintAmount - gatewayTransferAmount
+  supply <- erc20TotalSupply input.admin
+  supply - input.baselineSupply === gatewayMintAmount
+```
+
+**Checkpoint.** From the captured starting balances, the expected deltas are receiver +25, wallet +15 and supply +40. Mint acceptance creates the supply; allocation returns the wallet's change; settlement credits the receiver. Request acceptance only consumes the request and does not establish that those value movements occurred. If the flow stops before settlement, follow [Track Completion and Recover Without Duplicating Work](#track-completion-and-recover-without-duplicating-work) before allocating again.
+
+## Track Completion and Recover Without Duplicating Work
+
+Refresh holding IDs after changes. Holdings are consumed and replaced, so an ID selected before another transfer or rebalancing operation may be stale. Compute value movement from the input and output holdings in committed events. `transferLegSides` and metadata describe the operation; they do not establish its balance effect. Likewise, actors listed in `availableActions` do not establish that an action's time conditions are satisfied.
+
+Before handing off a command, record the participant, user ID, `actAs` parties, command ID and submission ID. Keep the request or instruction ID with that record. If the wallet manages these identifiers, agree on a way to look up the submission.
+
+**Recommended recovery policy.** After a timeout, check command completion and transaction history. If you can’t establish the outcome, stop before creating another payment.
+
+- **Retry the same command.** Within the [deduplication period](https://docs.canton.network/appdev/deep-dives/command-deduplication), use the same participant, command ID, user ID and `actAs` parties. Use a fresh submission ID for each attempt.
+- **Allocate again.** After the period ends, search the authorizer’s history since the first submission for the same `settlement` and `transferLegSides`, including settled allocations. Proceed only if the history is complete and shows no match. Selecting new holdings can lock funds twice. See [Retrying an Allocation](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#retrying-an-allocation).
+
+If the allocation expired with funding still locked, follow the registry’s recovery rules. For the OpenZeppelin templates, see [Recover Locked Funds](/canton/library/token#recover-locked-funds).
+
+**Replace a transfer.** Passing `executeBefore` by [record time](https://docs.canton.network/overview/reference/ledger-model/time) does not rule out acceptance. The [ledger-time tolerance](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/README.md#L229-L234) allows a transaction to commit after that point. Check the original instruction first.
+
+| Instruction | Before sending a replacement |
+| --- | --- |
+| Active | Withdraw it with `TransferInstruction_Withdraw`. If you use different funding, submit the withdrawal and replacement together. Otherwise use the holdings returned by the withdrawal. |
+| Archived | Check the archiving transaction. If the receiver accepted the transfer, the payment is complete. Stop if you cannot establish the outcome. |
+| Withdrawal blocked by receiver hosting or package vetting | After lock expiry, confirm that `TokenHolding_OwnerUnlock` or `TokenHolding_AdminUnlock` released the funding. Expiry alone does not release it. |
+
+Follow [replacement patterns](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#retrying-a-transfer) when arranging withdrawal and re-instruction.
+
+Before connecting this flow to your application UI, check that it distinguishes these outcomes:
+
+- Missing disclosure leads to a new entitled context request; missing authority leads to the required account party's authorization.
+- A pending result preserves the instruction ID and awaits its next action; a completed result updates holdings from committed output.
+- Stale holdings trigger reselection from current state; uncertain completion triggers reconciliation before any replacement submission.
+- A completed allocation flow leaves the expected receiver balance, sender change, and no unintended duplicate allocation.
+
+Use the [complete gateway example](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/exemplars/interoperability/wallet-gateway/README.md) to inspect its setup and command construction, then implement and test these boundaries in your own registry and wallet services.
+
+## Next Steps
+
+<Cards>
+  <Card title="Token Standard V2" href="/canton/library/token#templates">Match your registry and wallet commands to `TokenRules`, `TokenTransferInstruction` and `TokenAllocation`.</Card>
+  <Card title="Build a Token Settlement Workflow" href="/canton/guides/token-settlement">Fund both sides of an exchange with allocations and settle them in one atomic batch, the step your settlement executors perform.</Card>
+</Cards>

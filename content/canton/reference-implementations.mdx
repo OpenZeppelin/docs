@@ -2,15 +2,26 @@
 title: Reference Architectures
 ---
 
-[OpenZeppelin/canton-specs](https://github.com/OpenZeppelin/canton-specs/tree/main/docs/reference-architectures) describes four Canton application designs.
+[OpenZeppelin/canton-specs](https://github.com/OpenZeppelin/canton-specs/tree/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/docs/reference-architectures) describes four application designs for Canton. Use the reports to choose which contracts hold assets, who can move them, and what each party can see.
+
+| Design | Who can act? |
+| --- | --- |
+| [DEX](#privacy-preserving-dex) | The operator selects and submits requests within the traders’ signed limits. |
+| [Lending](#institutional-lending-protocol) | The operator can liquidate a position when its collateral ratio falls below the liquidation threshold. |
+| [Cross-chain payments](#cross-chain-stablecoin-payments) | A quorum attests to the external lock and the recipient’s KYC status. |
+| [Auction](#confidential-auction) | The operator submits under a grant. Only the validation party executes allocations. |
 
 ## Privacy-Preserving DEX
 
-The [DEX](/canton/dex) operator settles trades in constant-product pools without taking custody of traders' funds.
+In the [exchange design](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/docs/reference-architectures/dex.md), a trader reserves an input amount and signs a minimum output. The operator sequences swaps against a constant-product pool without taking custody of the trader’s funds.
+
+An earlier swap can change the pool price. If the next swap would deliver less than the signed minimum, neither side of that swap settles.
+
+See the [DEX implementation](/canton/dex) for the contracts and transaction flows.
 
 ## Institutional Lending Protocol
 
-Each [lending market](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/lending.md) has one funder, one instrument pair, and a treasury of debt tokens. Borrowers need excess collateral and a know-your-customer (KYC) claim from a trusted issuer. Loans and repayments use Token Standard V2. Positions accrue simple interest at a fixed rate and have no maturity date.
+Each [lending market](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/docs/reference-architectures/lending.md) has one funder, one instrument pair, and a treasury of debt tokens. Borrowers need excess collateral and a know-your-customer (KYC) claim from a trusted issuer. The venue validation party holds the collateral and liquidity. Loans and repayments use Token Standard V2. Positions accrue simple interest at a fixed rate and have no maturity date.
 
 The operator can liquidate positions whose collateral ratio falls below the liquidation threshold. The funder receives a collateral bonus if liquidation restores the required ratio.
 
@@ -18,12 +29,14 @@ The operator can liquidate positions whose collateral ratio falls below the liqu
 
 ## Cross-Chain Stablecoin Payments
 
-A quorum of [bridge attesters](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/cross-chain-stablecoin.md) confirms the external lock and the recipient's KYC status. The bridge mints wrapped tokens on Canton. The recipient accepts a private Token Standard V2 transfer instruction. Redemption burns the tokens on Canton. The external escrow releases the backing assets in a separate public transaction.
+A quorum of [bridge attesters](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/docs/reference-architectures/cross-chain-stablecoin.md) confirms the external lock and recipient’s KYC status. One listed attester submits their signed off-ledger statements. The bridge mints wrapped tokens on Canton. The recipient accepts a V2 transfer instruction. The instrument admin can see wrapped-token payments.
 
-The [Daml prototype](https://github.com/OpenZeppelin/canton-specs/tree/main/experiments/cross-chain-bridge) uses the [token registry](/canton/library/token), [Scoped Authorization Grant](/canton/library/scoped-authorization-grant), and [Pausable](/canton/library/pausable).
+Redemption burns the tokens on Canton. Attesters sign a claim to release the backing assets from external escrow. That public transaction can reveal links to Canton transfers.
+
+The earlier [Daml prototype](https://github.com/OpenZeppelin/canton-specs/tree/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/experiments/cross-chain-bridge) uses older versions of the [token registry](/canton/library/token), [Scoped Authorization Grant](/canton/library/scoped-authorization-grant), and [Pausable](/canton/library/pausable). A relayer submits transactions and the ledger stores co-signed attestations.
 
 ## Confidential Auction
 
-The [auction](https://github.com/OpenZeppelin/canton-specs/blob/main/docs/reference-architectures/confidential-auction.md) sells tokens at one price in one sealed-bid round. The seller reserves a fixed supply. Bidders commit their maximum payments. The seller, operator, and validation hosts see all bids. Bidders see only their own bids.
+The [auction](https://github.com/OpenZeppelin/canton-specs/blob/6de91d4b75ed7d04cc5d342d7dc0cadd1348d04f/docs/reference-architectures/confidential-auction.md) clears one round of sealed bids at a single price. The seller reserves supply and bidders commit their maximum payments. The seller, operator, and validation hosts see all bids. Bidders see only their own.
 
-Only the validation party executes settlement. One transaction checks every accepted bid, settles payments and deliveries, and returns unused funds.
+The operator uses the validation party’s grant to submit one clearing transaction. It checks accepted bids, settles deliveries and payments, and returns unused funds. Only the validation party can execute the allocations.

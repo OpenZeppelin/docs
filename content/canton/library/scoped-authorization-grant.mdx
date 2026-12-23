@@ -2,18 +2,20 @@
 title: Scoped Authorization Grant
 ---
 
-An `AuthorizationGrant` lets a grantee reuse a permission wherever the authority and scope match.
+A scoped authorization grant lets your application give another party permission to perform a specific operation on a resource. A licensor can appoint an operator to issue licenses from one registry and later revoke that grant.
+
+OpenZeppelin supplies the reusable grant contract and validation functions. Your application defines the required authority and scope and checks the grant inside the protected choice. The grant must be active and within any configured validity window, and the choice must require the caller’s authority.
 
 `openzeppelin-scoped-authorization-grant-v1` exports `OpenZeppelin.ScopedAuthorizationGrantV1` and depends only on `daml-prim` and `daml-stdlib`. The package is not released. [Build it from source](/canton/get-started#build-the-other-packages-from-source).
 
 ## Types
 
-| Type | Fields |
-| --- | --- |
-| `AuthorizationScope` | `namespace`, `resourceType`, `resourceId`, `permission`, `policyEpoch`, `resourceInstanceCid : Optional (ContractId ())` |
-| `AuthorizationGrant` | `authority`, `grantee`, `scope`, optional `validFrom` (inclusive) and `validUntil` (exclusive) |
-| `Authorization` | Caller input (`actor`, `grantCid`) |
-| `AuthorizationRequirement` | Trusted policy (`expectedAuthority`, `expectedScope`) |
+| Type | Role | Fields |
+| --- | --- | --- |
+| `AuthorizationScope` | Identifies the resource and permission. | `namespace`, `resourceType`, `resourceId`, `permission`, `policyEpoch`, `resourceInstanceCid : Optional (ContractId ())` |
+| `AuthorizationGrant` | Records the permission issued to the grantee. | `authority`, `grantee`, `scope`, optional `validFrom` (inclusive) and `validUntil` (exclusive) |
+| `Authorization` | Caller input identifying the actor and grant. | `actor`, `grantCid` |
+| `AuthorizationRequirement` | The protected choice defines what it accepts. | `expectedAuthority`, `expectedScope` |
 
 ## The Grant
 
@@ -24,7 +26,9 @@ The `authority` signs and the `grantee` observes. Creation requires `policyEpoch
 
 ## Guarding a Choice
 
-Make `authorization.actor` the controller. The guard matches the actor to the grantee. Derive the requirement from trusted contract state. Never accept the caller's requirements. Run the guard before the protected operation.
+Make `authorization.actor` the controller so the actor must authorize the choice. The guard matches the actor to the grantee.
+
+Derive the expected authority and scope from trusted contract state. Never accept the caller's requirements. In this example, `administrator` and `requiredScope` come from the resource.
 
 ```daml
 module MyApp.Access where
@@ -49,7 +53,11 @@ template Resource
         void $ SAG.requireAuthorization authorization requirement
 ```
 
-If the grantee is not a stakeholder, a stakeholder must disclose the protected contract to the grantee. The grant authority's participant must be online to confirm each grant use. Choose an authority that already signs the protected contract when possible.
+The sample stops at the guard. Put your protected operation after `requireAuthorization`.
+
+**Access to the resource.** Observing the grant gives no read access to the resource. A stakeholder must disclose it to a non-stakeholder grantee.
+
+**Choosing the authority.** Grant use may require another participant to confirm the transaction, depending on the authority’s [hosting and confirmation threshold](https://docs.canton.network/overview/reference/smart-contract-consensus#multi-hosted-parties-and-thresholds). Prefer an authority that already signs the protected contract. In the licensing example, the licensor signs both the registry and the grant.
 
 ## Typed Policies
 
@@ -62,7 +70,7 @@ Implement `HasAuthorizationPolicy` beside the resource template. It maps a resou
 
 ## Functions
 
-- `checkAuthorization` and its typed equivalent `checkPermission` return `Right grant` or `Left FailureStatus` without recording use. Fetching archived or unavailable grants aborts the transaction.
+- `checkAuthorization` and its typed equivalent `checkPermission` return `Right grant` or `Left FailureStatus` without recording use.
 - Call `requireAuthorization` or its typed equivalent `requirePermission` on the selected grant. Both validate it, exercise `AuthorizationGrant_Use`, and return it.
 - `requireAuthorityOrGrant` calls `requireAuthorization` for any presented grant and returns `Some grant`. Without one, the expected authority receives `None`. Other actors trigger `grantRequiredFailure`.
 
@@ -70,11 +78,20 @@ Use `requireAuthorityOrGrant` when an interface choice receives the grant in a S
 
 ## Scope and Resource Identity
 
-Match every field exactly. `resourceInstanceCid = None` permits successors. `resourceInstanceCid = Some (coerceContractId cid)` binds one contract ID. The guard compares IDs without fetching the resource. The ID alone gives no read access.
+Every scope field must match exactly. Choose whether a replacement contract should accept the same grant.
+
+| `resourceInstanceCid` | Effect |
+| --- | --- |
+| `None` | A successor can accept the grant if its trusted policy still requires the same authority and logical scope, including the epoch. |
+| `Some (coerceContractId cid)` | The grant matches only that ID. Binding to the resource’s own ID requires a fresh grant after replacement. |
+
+The guard compares IDs without fetching the resource or checking its type or activity. The ID alone gives no read access.
 
 ## Failure Statuses
 
 After a successful fetch, the checks compare authority, grantee, scope, `validFrom`, and `validUntil` in order. They stop at the first mismatch. The `require` functions raise [failure statuses](/canton/library#failure-statuses) with `DA.Fail.failWithStatus`. To return a check result from a choice, convert `FailureStatus` to a serializable type.
+
+A failed fetch aborts the transaction before any grant checks run. Verify that the grant is active and visible and that the authority or grantee authorizes the fetch. [Disclosure](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure) can supply read access but cannot supply authorization.
 
 See the [error IDs, categories, and metadata](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/access/scoped-authorization-grant-v1/README.md#validation-results).
 

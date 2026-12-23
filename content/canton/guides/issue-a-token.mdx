@@ -1,0 +1,322 @@
+---
+title: Issue and Use a Token
+---
+
+To issue and transfer a token, your application needs to track who authorizes the movement and when it completes. OpenZeppelin's token templates record ownership in **holdings** and use pending instructions for offers and transfers that still need acceptance. Submitting a request is therefore different from delivering spendable tokens.
+
+## From an Offer to a Holding
+
+Follow the change in ownership and spendable funding at each step:
+
+| Action | Result |
+|---|---|
+| Admin offers Alice 100 TOK | The offer is pending. Alice has no TOK to spend. |
+| Alice accepts the offer | A holding records Alice's 100 TOK. |
+| Alice authorizes sending Bob 10 TOK | Alice has 90 TOK available and 10 TOK locked. Bob has no TOK yet. |
+| Bob accepts the transfer | Delivery completes and Bob's holding is created. |
+
+This tutorial uses OpenZeppelin's token templates for these transitions and also issues 50 USDX to Bob. You will inspect holdings before and after acceptance to distinguish pending requests from completed delivery, and acceptance authority from access to the required contract data.
+
+The tutorial uses separate sender and receiver submissions; [one-step transfers](#reject-withdraw-or-complete-in-one-step) require both accounts' authorization together.
+
+## How the Contracts Fit Together
+
+The tutorial uses three contract types:
+
+- `TokenRules` holds the admin's configuration and provides the entry points for mint offers and transfers.
+- `TokenHolding` records an account, an instrument, an amount and any lock on that amount. An instrument is identified by its admin party and an instrument ID such as `TOK`.
+- `TokenTransferInstruction` records a pending offer or transfer. Its interface exposes the choices used to accept, reject or withdraw it.
+
+An account's parties authorize its operations. This tutorial uses `basicAccount alice` and `basicAccount bob`, so Alice and Bob each supply the authority for their own account. An account with a distinct provider also depends on that provider's authority and continued availability.
+
+Some commands need contracts that the submitting party cannot query directly. **Explicit disclosure** attaches the required contract data to the submission. The choice's controllers must still authorize the action. The script obtains disclosures by querying as the admin; an application obtains them through the registry operator's services.
+
+See [Token Standard V2](/canton/library/token) for the wider component model and [registry topology][topology] for the application responsibilities.
+
+## Prepare the Script
+
+[Prepare the token examples](/canton/get-started#prepare-the-token-examples) once. Open `token-examples/token-cip112-trading-test/`. It uses the released Token Types, Utils and Templates DARs (`1.0.0`).
+
+Each run of `issueAndUse` creates its own parties, registry and holdings on a fresh in-process ledger. You can skip the Get Started registry and sandbox.
+
+From the trading package directory, create the following file alongside [`Trading.daml`](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml).
+
+```text
+daml/OpenZeppelin/Examples/Token/Cip112/IssueAndUse.daml
+```
+
+Append the Daml blocks below to that file in reading order, preserving their indentation. Together they form the complete module.
+
+Start with the imports and two queries used to inspect the exercise. `amounts` returns the TOK holding amounts for an owner, including locked amounts. `lockedAmounts` returns only the locked TOK amounts. Both queries are scoped to this script's basic accounts and single registry.
+
+```daml title="IssueAndUse.daml"
+module OpenZeppelin.Examples.Token.Cip112.IssueAndUse where
+
+import DA.Assert ((===))
+import DA.Date (date, Month(Jan))
+import DA.List (sort)
+import DA.Time (days, hours, time)
+import Daml.Script
+
+import Splice.Api.Token.MetadataV1
+import Splice.Api.Token.HoldingV2 qualified as HoldingV2
+import Splice.Api.Token.TransferInstructionV2 qualified as TransferInstructionV2
+import Splice.TokenStandard.Utils (basicAccount)
+
+import OpenZeppelin.Token.Cip112.TypesV1 (RegistryConfig(..))
+import OpenZeppelin.Token.Cip112.V1.Holding (TokenHolding(..))
+import OpenZeppelin.Token.Cip112.V1.Registry
+
+-- This query counts TOK for this script's basic accounts and single registry.
+-- It includes locked holdings; callers must not call it a spendable balance.
+amounts : Party -> Script [Decimal]
+amounts owner = do
+  holdings <- query @TokenHolding owner
+  pure (sort [h.holding.amount | (_, h) <- holdings
+             , h.holding.account.owner == Some owner
+             , h.holding.instrumentId.id == "TOK"])
+
+lockedAmounts : Party -> Script [Decimal]
+lockedAmounts owner = do
+  holdings <- query @TokenHolding owner
+  pure (sort [h.holding.amount | (_, h) <- holdings
+             , h.holding.account.owner == Some owner
+             , h.holding.instrumentId.id == "TOK"
+             , Some _ <- [h.holding.lock]])
+```
+
+## Create the Rules
+
+Allocate the admin, Alice and Bob, then set ledger time to 00:10 on 1 January 2026. The requests use 00:00 as `requestedAt` and 00:20 as `executeBefore`. Acceptance must occur before `executeBefore` in ledger time.
+
+The admin creates `TokenRules` with two time limits:
+
+- `maxTTL = days 90` bounds the age of `requestedAt` and how far `executeBefore` may be ahead of ledger time.
+- `lockGrace = hours 1` extends a pending transfer's funding lock for one hour after `executeBefore`. Expiry does not itself submit a cleanup action.
+
+Obtain the rules disclosure as the admin. Alice will attach it when she exercises the transfer factory.
+
+```daml title="IssueAndUse.daml"
+-- One fresh script ledger: offer, accept issuance, transfer, accept delivery.
+issueAndUse : Script ()
+issueAndUse = do
+  admin <- allocateParty "admin"
+  alice <- allocateParty "alice"
+  bob <- allocateParty "bob"
+  let requestedAt = time (date 2026 Jan 1) 0 0 0
+      currentTime = time (date 2026 Jan 1) 0 10 0
+      executeBefore = time (date 2026 Jan 1) 0 20 0
+      extraArgs = ExtraArgs with context = emptyChoiceContext; meta = emptyMetadata
+  setTime currentTime
+
+  rulesCid <- submit admin do
+    createCmd TokenRules with
+      config = RegistryConfig with admin; maxTTL = days 90; lockGrace = hours 1
+  Some rulesDisclosure <- queryDisclosure @TokenRules admin rulesCid
+```
+
+The operator chooses which rules contract applications use. The ledger permits additional `TokenRules` contracts for the same admin; those contracts use the same holdings and retain the admin's authority. Creating rules establishes the ledger entry point. The registry operator also supplies discovery, metadata and disclosure services for an application.
+
+## Offer and Accept 100 TOK
+
+A **mint offer** is a pending instruction to issue tokens to a receiving account. The admin exercises `TokenRules_OfferMint`, naming Alice's account, the instrument ID and the amount. Alice has no TOK holding at this point.
+
+The admin can see the offer, but Alice must authorize its acceptance. The script checks that distinction by querying the instruction as the admin and requiring an admin-only acceptance attempt to fail. Alice then accepts it.
+
+Append the offer and acceptance:
+
+```daml title="IssueAndUse.daml"
+  -- Offering a mint creates an instruction, not Alice's holding.
+  offerCid <- submit admin do
+    exerciseCmd rulesCid TokenRules_OfferMint with
+      receiver = basicAccount alice
+      instrumentId = "TOK"
+      amount = 100.0
+      requestedAt
+      executeBefore
+      reason = "tutorial issuance"
+  amounts alice >>= (=== [])
+
+  -- Visibility does not give the admin the receiver's acceptance authority.
+  Some _ <- queryInterfaceContractId @TransferInstructionV2.TransferInstruction admin offerCid
+  submitMustFail (actAs admin) do
+    exerciseCmd offerCid TransferInstructionV2.TransferInstruction_Accept with
+      actors = [admin]
+      extraArgs
+  amounts alice >>= (=== [])
+
+  minted <- submit alice do
+    exerciseCmd offerCid TransferInstructionV2.TransferInstruction_Accept with
+      actors = [alice]
+      extraArgs
+  aliceInput <- case minted.output of
+    TransferInstructionV2.TransferInstructionResult_Completed [cid] -> pure cid
+    other -> abort ("expected one issued holding, got: " <> show other)
+  amounts alice >>= (=== [100.0])
+```
+
+The acceptance must return `Completed` with one holding ID. The script saves that ID as `aliceInput` and requires Alice's TOK query to return `[100.0]`. The next transfer will spend this holding from the same script ledger.
+
+## Issue a Second Instrument
+
+Reuse `rulesCid` to offer Bob 50 USDX, then accept as Bob. The instrument uses the same admin with a different instrument ID. Both instruments use the same rules contract and supplied templates.
+
+```daml title="IssueAndUse.daml"
+  -- A second instrument uses the same rules, with a different instrument ID.
+  usdOffer <- submit admin do
+    exerciseCmd rulesCid TokenRules_OfferMint with
+      receiver = basicAccount bob
+      instrumentId = "USDX"
+      amount = 50.0
+      requestedAt
+      executeBefore
+      reason = "tutorial second instrument"
+  usdMinted <- submit bob do
+    exerciseCmd usdOffer TransferInstructionV2.TransferInstruction_Accept with
+      actors = [bob]
+      extraArgs
+  case usdMinted.output of
+    TransferInstructionV2.TransferInstructionResult_Completed [_] -> pure ()
+    other -> abort ("expected one USDX holding, got: " <> show other)
+  bobHoldings <- query @TokenHolding bob
+  [h.holding.amount | (_, h) <- bobHoldings
+    , h.holding.account.owner == Some bob
+    , h.holding.instrumentId.id == "USDX"] === [50.0]
+```
+
+The USDX query checks Bob's account and the instrument before comparing the amount. Bob's USDX remains separate from the TOK transfer below.
+
+## Start a Transfer
+
+Alice initiates a transfer of 10 TOK to Bob through `TransferFactory_Transfer`. Supply her issued holding as `inputHoldingCids` and attach the rules disclosure. The transfer identifies TOK by both `admin` and `"TOK"`.
+
+If you enter at this step in an existing integration, you need the intended registry's rules contract and disclosure, the basic sender and receiver accounts, and the sender's current unlocked holdings of that same instrument. The receiver also needs access to the registry's funding disclosures. Contract IDs must come from that ledger; IDs from an earlier local script run cannot be reused.
+
+Only Alice authorizes this submission, so the result is a pending transfer instruction.
+
+```daml title="IssueAndUse.daml"
+  -- Spend the holding returned above; do not reset or directly create inputs.
+  transferResult <- submit (actAs alice <> discloseMany [rulesDisclosure]) do
+    exerciseCmd (toInterfaceContractId @TransferInstructionV2.TransferFactory rulesCid)
+      TransferInstructionV2.TransferFactory_Transfer with
+        transfer = TransferInstructionV2.Transfer with
+          sender = basicAccount alice
+          receiver = basicAccount bob
+          amount = 10.0
+          instrumentId = HoldingV2.InstrumentId with admin; id = "TOK"
+          requestedAt
+          executeBefore
+          inputHoldingCids = [aliceInput]
+          meta = emptyMetadata
+        actors = [alice]
+        extraArgs
+  instructionCid <- case transferResult.output of
+    TransferInstructionV2.TransferInstructionResult_Pending cid -> pure cid
+    other -> abort ("expected a pending transfer, got: " <> show other)
+  amounts alice >>= (=== [10.0, 90.0])
+  lockedAmounts alice >>= (=== [10.0])
+  amounts bob >>= (=== [])
+```
+
+The transfer consumes `aliceInput`. It creates 90 TOK of unlocked change for Alice and locks the 10 TOK being sent. Bob still has no TOK holding.
+
+A successful submission can return a pending instruction. Check the result variant before treating the transfer as delivered. Here the script requires `Pending`, saves its instruction ID and inspects the intermediate holdings.
+
+## Accept With the Funding Disclosure
+
+Bob can query the pending instruction. Its `transfer.inputHoldingCids` identifies the current locked funding created by Alice's transfer. The original `aliceInput` has already been consumed.
+
+Bob cannot query that locked holding directly in this exercise. The admin and Alice's account parties can see it. The script first requires Bob's acceptance without disclosure to fail, then checks that Alice's 10 TOK remains locked and Bob still has no TOK holding.
+
+Obtain the funding disclosures as the admin and attach them to Bob's acceptance. Bob supplies the receiver's authority in both acceptance attempts; the successful path also supplies access to the required funding.
+
+```daml title="IssueAndUse.daml"
+  -- Bob sees the instruction. The registry supplies its current locked inputs.
+  Some instruction <- queryInterfaceContractId @TransferInstructionV2.TransferInstruction bob instructionCid
+  [lockedCid] <- pure instruction.transfer.inputHoldingCids
+  hidden <- queryContractId bob (fromInterfaceContractId @TokenHolding lockedCid)
+  hidden === None
+  submitMustFail (actAs bob) do
+    exerciseCmd instructionCid TransferInstructionV2.TransferInstruction_Accept with
+      actors = [bob]
+      extraArgs
+  lockedAmounts alice >>= (=== [10.0])
+  amounts bob >>= (=== [])
+  funding <- forA instruction.transfer.inputHoldingCids $ \cid -> do
+    Some disclosure <- queryDisclosure admin (fromInterfaceContractId @TokenHolding cid)
+    pure disclosure
+  accepted <- submit (actAs bob <> discloseMany funding) do
+    exerciseCmd instructionCid TransferInstructionV2.TransferInstruction_Accept with
+      actors = [bob]
+      extraArgs
+  case accepted.output of
+    TransferInstructionV2.TransferInstructionResult_Completed [_] -> pure ()
+    other -> abort ("expected one receiver holding, got: " <> show other)
+  amounts alice >>= (=== [90.0])
+  amounts bob >>= (=== [10.0])
+  lockedAmounts alice >>= (=== [])
+  lockedAmounts bob >>= (=== [])
+```
+
+Acceptance must return `Completed` with one receiver holding. The final assertions require Alice to hold 90 TOK, Bob to hold 10 TOK, and neither account to have a remaining TOK lock. As a signatory of the transfer instruction, Alice witnesses the creation of Bob’s holding on acceptance. The script queries that holding as Bob. Witnessing its creation alone gives Alice no ongoing access to it.
+
+This script follows an instruction ID returned directly by its own transfer. Before exercising an instruction obtained elsewhere, an application must select the intended registry's trusted concrete template and package. A matching interface view alone does not establish which implementation will run. Follow the [registry topology requirements][topology] when connecting an application.
+
+## Run and Check the Script
+
+From `token-examples/token-cip112-trading-test/`, build the package and run its scripts, including `issueAndUse`.
+
+```bash
+dpm build
+dpm test
+```
+
+**Checkpoint.** Look for `issueAndUse: ok, 4 active contracts, 10 transactions.` The runner prints a summary. To read the balances, follow the `===` assertions in the script. Each `submitMustFail` proves that a submission failed without checking the reason.
+
+The table shows the expected TOK balances at each step.
+
+| Checkpoint | Alice's Unlocked TOK | Alice's Locked TOK | Bob's TOK |
+|---|---:|---:|---:|
+| Admin offers the mint | 0 | 0 | 0 |
+| Alice accepts the mint | 100 | 0 | 0 |
+| Alice initiates the transfer | 90 | 10 | 0 |
+| Bob accepts with funding disclosure | 90 | 0 | 10 |
+
+The first two rows follow Alice’s amounts. The script checks that she holds no TOK after the failed admin acceptance and 100 after accepting the mint herself. It checks Bob’s 50 USDX separately.
+
+After initiation, the script checks both accounts’ amounts and Alice’s lock. A failed acceptance without the funding disclosure leaves the 10 TOK locked. After Bob accepts, the script checks both amounts and verifies that neither account has a TOK lock.
+
+Each script runs on a [fresh in-process ledger](https://docs.canton.network/appdev/modules/m3-testing). Rerunning the command repeats setup from scratch. It cannot resume the previous transfer. Compiled files remain on disk, but the exercise leaves no persistent ledger service to stop.
+
+## Reject, Withdraw or Complete in One Step
+
+Choose a different path while the relevant instruction and funding remain available:
+
+| Action | Authority and Required Inputs | Result |
+|---|---|---|
+| Reject a pending transfer | The receiver's account parties exercise `TransferInstruction_Reject` with the locked funding disclosed. | The funding returns to the sender. |
+| Withdraw a pending transfer | The sender's account parties exercise `TransferInstruction_Withdraw`. Withdrawal has no deadline while the instruction and its funding remain available. | The funding returns to the sender. |
+| Complete a transfer in one step | The sender's and receiver's account parties authorize the factory submission, with `actors` covering both accounts. | The transfer completes without a pending instruction. The receiver sees the sender's consumed inputs and change. |
+
+Receiver rejection also has no acceptance deadline. In a participant deployment, actions on a pending instruction depend on the receiver remaining hosted with the relevant packages vetted. Accounts with a distinct provider add that provider's participation requirements.
+
+See [two-step and one-step transfers][transfers] for the authority and visibility tradeoffs, [registry topology][topology] for participant dependencies, and [expiry and cleanup][expiry] for recovery after deadlines. Passing a deadline does not itself submit an action that returns the funds.
+
+## Burn Tokens
+
+To burn tokens, the holder's account parties initiate a transfer to the special account `cip-112/burn`. The admin is that account's accepting party. The holder's submission locks the burn amount, and the admin accepts the pending request before its execution deadline.
+
+The holder and admin can also authorize a one-step burn together through the admin's own `TokenRules` contract. Completion consumes the burn amount without creating a holding for the burn account. Follow the [burning procedure][burning] for the submission and contract-selection requirements.
+
+## Next Steps
+
+<Cards>
+  <Card title="Build a Token Settlement Workflow" href="/canton/guides/token-settlement">Trade TOK for USDX between Alice and Bob so both transfers settle in one transaction or neither does.</Card>
+  <Card title="Connect a Token Application to a Wallet" href="/canton/guides/connect-token-application">Replace the script's admin queries with registry disclosures, wallet authorization and tracked results in your application.</Card>
+  <Card title="Token Templates" href="/canton/library/token#templates">See how `TokenRules` issues a mint offer, `TokenHolding` records the accepted amount and `TokenTransferInstruction` keeps a two-step transfer pending.</Card>
+</Cards>
+
+[topology]: https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#topology
+[transfers]: https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#two-step-and-one-step-transfers
+[expiry]: https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#expiry-and-cleanup
+[burning]: https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/packages/token/token-cip112-v1/integration-guide.md#burning
