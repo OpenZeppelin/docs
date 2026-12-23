@@ -2,6 +2,8 @@
 title: Run Locally
 ---
 
+For a guided exercise with a separate Docker project, start with [Run the DEX and Verify a Trade](/canton/guides/settle-a-trade). Use this page to start the development environment or run tests.
+
 ## Prerequisites
 
 - **LocalNet** requires Git, Docker Engine 25 or later, Docker Compose 2.20.2 or later, Make, and Bash on the host.
@@ -9,6 +11,8 @@ title: Run Locally
 - **End-to-end tests** require LocalNet, Node.js 26, and npm.
 
 ## Start LocalNet
+
+The default Compose project is `canton-dex`. If you already have a DEX stack, stop it to free the ports. To keep its data separate, set an unused `COMPOSE_PROJECT_NAME` in your shell before starting and keep that setting for every command.
 
 ```sh
 git clone https://github.com/OpenZeppelin/canton-dex.git
@@ -22,14 +26,15 @@ Run all other commands from `app/`.
   LocalNet uses synthetic assets and public credentials. Use these credentials only on LocalNet.
 </Callout>
 
-When Make prints the service URLs, open the [DEX front-end](http://localhost:5180). Select **Sign in**.
+When Make prints the service URLs, check that `keycloak.localhost` resolves to your local host. Open the [DEX front-end](http://localhost:5180) and select **Sign in**. Use separate browser profiles to work with multiple roles at once.
 
 | Role | Username | Password |
 | --- | --- | --- |
 | Trader | `bob` | `bob` |
 | Operator | `operator` | `operator-local` |
+| Pool reviewer (`dvv`) | `dvv` | `dvv-local` |
 
-Under **Pools**, check for the [demo pools](https://github.com/OpenZeppelin/canton-dex/blob/main/app/demo/pool-catalog.ts) `dCBTC/cUSDC` and `deXAU/cUSDC`.
+As `bob`, open **Pools** and check for **Access approved** on the [demo pools](https://github.com/OpenZeppelin/canton-dex/blob/main/app/demo/pool-catalog.ts) `dCBTC/cUSDC` and `deXAU/cUSDC`.
 
 ## Run the Daml Tests
 
@@ -41,7 +46,9 @@ make test-contracts
 
 ## Run the End-to-End Tests
 
-Keep the full stack running. Check that `keycloak.localhost` resolves to the local host. The [restart test](https://github.com/OpenZeppelin/canton-dex/blob/main/app/e2e/settlement-restart.e2e.test.ts) restarts the backend container and checks the request queue.
+Use a freshly seeded, disposable LocalNet and run the tests **before trading**. The [onboarding test](https://github.com/OpenZeppelin/canton-dex/blob/main/app/e2e/onboarding.e2e.test.ts) checks the initial demo prices and reserves. A swap changes both, even if you later trade in the opposite direction.
+
+The tests use simulated wallet clients and change ledger data. The [restart test](https://github.com/OpenZeppelin/canton-dex/blob/main/app/e2e/settlement-restart.e2e.test.ts) restarts the backend container and checks the request queue. Keep LocalNet running.
 
 ```sh
 npm ci

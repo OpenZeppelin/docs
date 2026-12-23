@@ -4,7 +4,7 @@ title: Integration
 
 ## Use the Client SDK
 
-Build the private [`@canton-dex/client`](https://github.com/OpenZeppelin/canton-dex/tree/main/app/client) package in the `app/` npm workspace with Node.js 26 and Make. The package is not on npm, so import it from a package in that workspace.
+Build the private [`@canton-dex/client`](https://github.com/OpenZeppelin/canton-dex/tree/main/app/client) package with Node.js 26 and Make. Run these commands in `app/` and import the client from a package in that npm workspace.
 
 ```sh
 npm ci
@@ -17,7 +17,7 @@ For Node.js on the host, set `baseUrl` to `http://localhost:18080`. The backend 
 
 ### Calculate a Swap Quote
 
-From `client.pools.listPools()`, select a pool with `hasPoolAccess: true` and `paused: false`. Supply positive decimal text for `amountIn` and 0 to 5,000 whole basis points for `toleranceBps`.
+Call `client.pools.listPools()` and select a pool with `hasPoolAccess: true` and `paused: false`. Pass its `poolId` to the function below. Enter a positive decimal string within the input token’s precision for `amountIn` and 0 to 5,000 whole basis points for `toleranceBps`. Even a positive input can round to zero output.
 
 ```ts
 import { calculateSwapQuote, createDexClient, type DexClientConfig } from '@canton-dex/client'
@@ -36,20 +36,27 @@ export async function quoteBaseToQuote(
 }
 ```
 
-Read `quote.amounts` only if `quote.outcome === 'quoted'`. Display `amountOut` and `minOut` in output tokens, `feeAmount` in input tokens. Track venue time with `snapshot.reportedAtMs`. At signing, keep the time until `settlementDeadline` between `minDeadlineMs` and `maxDeadlineMs`.
+Read `quote.amounts` only if `quote.outcome === 'quoted'`. Display `amountOut` and `minOut` in output tokens and `feeAmount` in input tokens. Refresh the snapshot for review. Use `snapshot.reportedAtMs` to track venue time and set an absolute `settlementDeadline`. At signing, the remaining time must be between `minDeadlineMs` and `maxDeadlineMs`, inclusive.
 
 ## Backend API
 
-The [backend](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/iam/authentication.ts) returns `401` for invalid credentials and `403` for insufficient access. See [client methods](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/client.ts) and [schemas](https://github.com/OpenZeppelin/canton-dex/tree/main/app/shared/src/api).
+The [backend](https://github.com/OpenZeppelin/canton-dex/blob/main/app/backend/src/iam/authentication.ts) returns `401` for invalid credentials and `403` for insufficient access.
 
-| Method | Routes |
+These are selected routes relative to `baseUrl`. The [client methods](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/client.ts) implement the request and response [schemas](https://github.com/OpenZeppelin/canton-dex/tree/main/app/shared/src/api).
+
+| Task | Method and Path |
 | --- | --- |
-| `GET` | `/v1/me`, `/v1/pools`, `/v1/balances`, `/v1/positions`, `/v1/onboardings/mine`, `/v1/faucet` |
-| `GET` with `poolId` | `/v1/swaps/snapshot`, `/v1/swaps/authorization` |
-| `GET` | `/v1/swap-requests/mine`, `/v1/swap-requests/:requestId/status`, `/v1/swap-requests/recovery` |
-| `POST` | `/v1/onboardings`, `/v1/faucet/wallet-grants` (LocalNet CIP-0103) |
-| Operator `GET` | `/v1/admin/onboardings`, `/v1/deposit-requests`, `/v1/withdrawal-requests`, `/v1/swap-requests` |
-| Operator `POST` | `/v1/admin/onboardings/:onboardingId/review`, `/v1/admin/pools/pause`, `/v1/admin/pools/resume` |
+| Profile and assets | `GET /v1/me`, `GET /v1/pools`, `GET /v1/balances`, `GET /v1/positions` |
+| Apply for access | `POST /v1/onboardings`, `GET /v1/onboardings/mine` |
+| LocalNet faucet | `GET /v1/faucet`, `POST /v1/faucet/wallet-grants` (CIP-0103) |
+| Swap data by `poolId` | `GET /v1/swaps/snapshot`, `GET /v1/swaps/authorization` |
+| Trader activity | `GET /v1/swap-requests/mine` |
+| Operator queues | `GET /v1/admin/onboardings`, `GET /v1/deposit-requests`, `GET /v1/withdrawal-requests`, `GET /v1/swap-requests` |
+| Operator controls | `POST /v1/admin/pools/pause`, `POST /v1/admin/pools/resume` |
+
+Under `/v1/swap-requests`, use `GET /:requestId/status` with `grantCid` and, for CIP-0103, `settlementDeadline`. Request recovery details with `GET /recovery` using `inputAllocation` and `leg`.
+
+To review an application as the operator, send `POST /:onboardingId/review` under `/v1/admin/onboardings`.
 
 Under `/v1/deposit-requests` or `/v1/withdrawal-requests`, call `POST /quote`, then `PUT /:requestId/prepare` with the reviewed quote. Check `GET /:requestId` after submission.
 
@@ -57,30 +64,69 @@ Under `/v1/deposit-requests` or `/v1/withdrawal-requests`, call `POST /quote`, t
 
 Import from [`@canton-dex/client/wallets`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/index.ts).
 
-1. After approval, link the party through [`createPartySetupWizard`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/party-setup-wizard.ts). The backend verifies the wallet's challenge `Ping`.
-2. Set `connection = createWalletConnection(identity)` after sign-in.
-3. In a click handler, call `await connection.connectCip103(gatewayUrl)`. Select a browser extension or Wallet Gateway (`http://localhost:3030/api/v0/dapp` on LocalNet).
-4. Check `connection.getSnapshot()` for `cip103Wallet` or `error`.
+1. After sign-in, call `createWalletConnection(identity)` and keep the returned `connection`. Use a stable string derived from the account’s issuer and subject.
+2. Load the profile with `await client.loadProfile()`. If the account is approved and `profile.partyId` is `null`, pass the connection to [`createPartySetupWizard`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/party-setup-wizard.ts) to link a party. The backend verifies a wallet challenge with `Ping`. Reload the profile after linking. LocalNet’s `bob` already has a linked party.
+3. If the wallet is disconnected, call `await connection.connectCip103(gatewayUrl)` in a click handler. Choose an extension or Wallet Gateway (`http://localhost:3030/api/v0/dapp` on LocalNet).
+4. Read `cip103Wallet` and `error` from `connection.getSnapshot()`. Both can be `null` if the user cancels.
+5. Before signing, check `await cip103Wallet.listAccounts()` for an enabled account matching `profile.partyId`. If `cip103Wallet.requiresPrimary` is true, that account must be primary.
 
 ## Submit a Request
 
-Generate a UUID per request. Every swap needs `grantCid`. Set `authorization = await client.swaps.loadSwapAuthorization(poolId)`. Use `authorization.command.grantContractId` as `grantCid`.
+Generate a UUID per request. For a swap, call `const authorization = await client.swaps.loadSwapAuthorization(poolId)`. Save `authorization.command.grantContractId` as `grantCid` alongside the request ID, party, pool, and reviewed terms. The CIP-0103 adapter needs one unlocked holding that covers the input.
 
 - **CIP-0103** wallets submit directly. Pass `authorization` and reviewed terms to [`approveCip103Swap`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts). Pass the preparation and reviewed quote to [`approveCip103LiquidityRequest`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts) for liquidity.
 - **MetaMask Canton Snap** signs transactions. The backend prepares and submits. Under the liquidity prefix or `/v1/swap-requests`, use `PUT /:requestId/prepare` and `POST /:requestId/submit`. Include `grantCid` in the swap preparation body and submission query.
 
 ## Check a Request
 
-Reuse the request ID after lost responses. Both swap status queries require `grantCid`.
+If you lose the submission response, reconcile the original request before submitting another one. Both swap status queries require the original `grantCid`.
 
-- `client.depositRequests.reconcileDeposit(requestId)`
-- `client.withdrawalRequests.reconcileWithdrawal(requestId)`
-- **Snap** `client.swaps.reconcileSwapRequest(requestId, { grantCid })`
-- **CIP-0103** `client.swaps.reconcileSwapRequest(requestId, { grantCid, settlementDeadline })`
+For a deposit or withdrawal, call the reconciliation method for that request type.
 
-`confirmed` means the backend found both allocations. Check `client.swaps.listOwnSwapRequests()` for `settlement?.outcome === 'settled'`.
+```ts
+// Deposit
+await client.depositRequests
+  .reconcileDeposit(requestId)
 
-After expiry, call `client.swaps.loadSwapRecovery(inputAllocation, leg)` and [`approveCip103SwapRecovery`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts) per outstanding CIP-0103 leg (`input` or `output`).
+// Withdrawal
+await client.withdrawalRequests
+  .reconcileWithdrawal(requestId)
+```
+
+For a swap, pass the grant for the original request. Include the settlement deadline for a CIP-0103 wallet.
+
+```ts
+// MetaMask Canton Snap
+await client.swaps.reconcileSwapRequest(
+  requestId, { grantCid },
+)
+
+// CIP-0103
+await client.swaps.reconcileSwapRequest(
+  requestId, { grantCid, settlementDeadline },
+)
+```
+
+For a confirmed deposit or withdrawal, read `result.outcome`. For a swap, `confirmed` means the backend found both allocations. Check settlement separately.
+
+### Check Swap Settlement
+
+Call `client.swaps.listOwnSwapRequests({ search: requestId })`. The search matches substrings. Check `items` for an exact match on `terms.requestId`, `partyId`, `poolId`, `grantCid`, and the signed terms. To read another page, pass `nextCursor` as `cursor` with the same search until `nextCursor` is `null`.
+
+A wallet can reuse a request ID. Save `inputAllocation` and `outputAllocation` from the matching row and compare both on subsequent reads. If several rows match all the terms and you lack the allocation IDs, check the original wallet transaction before attributing a payout to the request.
+
+When `settlement?.outcome === 'settled'`, read `amountOut`, `receiptCid`, and `updateId` from `settlement`. Its `stateCid` identifies the resulting pool state. The [trade guide](/canton/guides/settle-a-trade#verify-settlement) shows how to reconcile the payout against balances and reserves.
+
+### Recover Expired Swap Allocations
+
+After the settlement deadline, the owner can [withdraw outstanding allocations](/canton/dex/flows#cancellation-and-recovery) without operator approval. The app still uses the backend to load recovery details. A submission status of `expired` means the backend found no matching pair in the submission window.
+
+For a recorded CIP-0103 swap, refresh the matching request. Stop if the settlement outcome is `settled` or `returned`. Recover one outstanding allocation at a time.
+
+1. Use `leg = 'input'` if `inputReturned` is false or `leg = 'output'` if `outputReleased` is false.
+2. Call `loadSwapRecovery` on `client.swaps` with `inputAllocation` and `leg`, in that order. Pass the **input allocation ID for both legs**.
+3. Pass the recovery details and the matching swap to [`approveCip103SwapRecovery`](https://github.com/OpenZeppelin/canton-dex/blob/main/app/client/src/wallets/cip103-wallet.ts) with arguments `wallet, recovery, reviewed, leg, partyId`, in that order.
+4. Refresh the request after each withdrawal and check which allocations remain active.
 
 ## Custody, Compliance, and Risk Management
 
