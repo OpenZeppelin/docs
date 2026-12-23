@@ -267,15 +267,15 @@ When building a settlement worker, retain the pool identity and obtain current c
 
 ## Understand Recovery
 
-A recorded swap can remain queued while its input is locked. A settlement deadline bounds how long the committed allocation can be used. After that deadline, the trader can withdraw an open allocation to release its funds; the deadline passing does not itself perform the withdrawal. See the [Token Standard V2 allocation rules](https://docs.canton.network/sdks-tools/api-reference/splice-daml/splice-api-token-allocation-v2/splice-api-token-allocationv2).
+Open the request in **Swaps**. A settled trade shows **Paid** and **Received**. While a swap is queued, the input is **Locked** and the receipt permission is **Open**.
 
-Open the request in **Swaps**. While it’s queued, the input is **Locked** and the receipt permission is **Open**. After the deadline you can select **Withdraw** for the input and **Release receipt permission** for the receiving leg.
+If the swap is still queued at the settlement deadline and the pool is running, the backend automatically tries to [cancel both allocations](/canton/dex/flows#cancellation-and-recovery). A successful cancellation releases the receipt permission. The registry returns locked funds to the trader.
 
-Recovery has two separate actions: withdrawing the input changes it to **Returned**, and releasing the receipt permission changes it to **Released**. Each requires wallet approval. A settled trade instead shows **Paid** and **Received**.
+After expiry, traders can exercise `Allocation_Withdraw` on each active allocation at its registry without a grant or operator. See the [Token Standard V2 allocation rules](https://docs.canton.network/sdks-tools/api-reference/splice-daml/splice-api-token-allocation-v2/splice-api-token-allocationv2).
 
-The trader’s post-deadline exit is a token-registry operation and does not require an active pool-access grant. It is distinct from the venue operator’s cancellation path, which can return eligible rejected requests before their deadline through its delegation. An application must reconcile the request’s actual outcome before choosing settlement, cancellation, or withdrawal.
+Refresh the request after the deadline. If you see **Returned** and **Released**, you’re done. If the input is still **Locked**, select **Withdraw** for the displayed amount. If the receipt permission is still **Open**, select **Release receipt permission**. Approve each action in your wallet.
 
-You can complete the main tutorial without deliberately creating a stalled swap. The [optional recovery exercise](#recover-a-stalled-swap-optional) lets you observe this lifecycle yourself.
+In the [optional recovery exercise](#recover-a-stalled-swap-optional), you pause the pool to prevent the backend from starting an automatic return. This lets you practice both wallet actions.
 
 ## Apply What You Learned
 
@@ -531,7 +531,7 @@ Use your existing browser as bob. In a separate browser profile or private windo
 
 Open the wallet approval before pausing the pool. Pausing before reviewing a new swap disables **Review swap**. If approval completes before you pause, inspect that request’s actual outcome; a trade that has settled follows the successful path rather than this recovery exercise.
 
-The backend enforces the pause. It stops new reviews and settlement passes for this pool. A settlement already in flight can finish. The registry still lets you recover open allocations after the deadline.
+The pause stops the backend from starting new reviews, settlements, or fund returns. A settlement already in progress can finish. Traders can still withdraw expired allocations.
 
 ## Follow the Receipt to the Ledger (Optional)
 

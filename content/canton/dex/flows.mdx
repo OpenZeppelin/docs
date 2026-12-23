@@ -51,7 +51,11 @@ The pool skips the swap if the result is zero or below `minOut`. Otherwise the t
 
 ## Cancellation and Recovery
 
-The operator exercises `VenueDelegation_CancelRequest` with the settlement ID, allocation IDs, and reason. `Pool_CancelRequest` records the reason without evaluating it and calls `Allocation_Cancel` as `dvv` to return funds.
+Skipped requests retain active allocations. The pool reports each reason. The backend can defer liquidity requests during simulation and tries to cancel skipped ones. It can retry swaps below `minOut` after state or configuration changes.
+
+In a running pool, the backend automatically tries to cancel both allocations of a swap still queued at the settlement deadline. It can cancel earlier if the trader’s grant is revoked or the swap reaches its retry limit.
+
+The operator exercises `VenueDelegation_CancelRequest` with the settlement ID, allocation IDs, and reason. `Pool_CancelRequest` calls `Allocation_Cancel` as `dvv` to return funds. The pool records the reason without evaluating it.
 
 Use only allocation IDs from the request result. Cancel both swap allocations together. For liquidity, cancel every active allocation.
 
