@@ -1,0 +1,163 @@
+---
+title: Quickstart
+description: Runnable in about three minutes. Deploys a T-REX 5.0.2 token suite to a local Anvil chain in six Foundry steps, makes two investors eligible, settles one compliant transfer and has one refused. Copy-paste commands, no theory.
+---
+
+This page gets a working permissioned token onto a local chain as fast as the tooling allows. It explains almost nothing.
+
+New to this? [**What T-REX is**](/t-rex) is one page on ERC-3643 and why permissioned tokens exist - read that first if "permissioned token" is not already a familiar idea. For what each call below does and why it is in that order, read [**Deploy a compliant token, explained**](/t-rex/deploy).
+
+Measured end to end on a clean clone: **about three minutes** from `git clone` to the refused transfer, including pasting the script below. The build is roughly 4 seconds and the six deployment steps roughly 60 seconds; most of the rest is network. Foundry is assumed to be installed already.
+
+## What you'll have at the end
+
+On a local chain:
+
+| What you deploy | In T-REX terms | The nearest everyday equivalent |
+|---|---|---|
+| A **platform** | The ONCHAINID identity factory and the TREX factory that every token on a chain shares | The shared rails. **On a real chain you would not deploy these** - T-REX runs one platform per chain and every issuer connects to the same one. You deploy your own here because it is a local chain, and because no addresses are published yet. |
+| A **token suite** | Four contracts for one token: the token, its holder registry, its compliance rules, and its access manager | One security, with its register of holders, its rulebook, and a list of who is allowed to operate it. |
+| An **operator** | Holds `AGENT_MINTER` and `AGENT_PAUSER`, and nothing else | A transfer agent with a deliberately narrow mandate: it can issue and halt, it cannot change the rules. |
+| **Two eligible investors** | Identities holding a signed KYC claim from an issuer the token trusts | Two onboarded clients whose KYC sits outside the asset and is reusable across every other asset on the chain. |
+| **A settled transfer, and a refused one** | One passes both gates; one is stopped by the compliance rule | Proof the rulebook is actually enforced by the asset, not just written down beside it. |
+
+<Callout type="warn">
+T-REX v5 is released. This page is pinned to tag `5.0.2` and to ONCHAINID `4c6d074`, the commit T-REX builds against. No public-network addresses have been published, so every address here is one you deploy yourself - including the platform, which on a supported chain would be T-REX's.
+</Callout>
+
+## What you need
+
+| Tool | Used for | Run with |
+|---|---|---|
+| [Foundry](https://getfoundry.sh) - `forge`, `cast`, `anvil` | Everything below | `forge 1.5.1-stable` |
+| `jq` | Reading addresses back in the final checks | any version |
+
+Solidity `0.8.30` is used, with `via_ir = false`. Foundry fetches it for you.
+
+## Setup
+
+```bash
+git clone https://github.com/T-REX-Network/T-REX.git
+cd T-REX && git checkout 5.0.2
+forge soldeer install
+forge build contracts
+mkdir -p deployments
+```
+
+<Callout>
+`deployments/` is gitignored, so a fresh clone does not have it. The steps below write their address book there, and `vm.writeJson` will not create a missing directory: without that `mkdir`, step 1 deploys everything and then reverts with `failed to open file ".../deployments/quickstart.json"`.
+</Callout>
+
+Then create `scripts/Quickstart.s.sol`. It holds one Foundry script contract per step, and the steps hand addresses to each other through `deployments/quickstart.json`. The full file is in the explained guide, under [Setup](/t-rex/deploy#setup) - copy it from there.
+
+Start a local chain in a second terminal. The raised contract size limit is required: `IdentityFactory` is 25,141 bytes under this profile, and Anvil refuses it otherwise.
+
+```bash
+anvil --code-size-limit 60000
+```
+
+## Run it
+
+Back in the first terminal:
+
+```bash
+export RPC=http://127.0.0.1:8545
+
+for s in Step1_Platform Step2_ClaimIssuer Step3_Suite Step4_Roles Step5_Investors Step6_Issue; do
+  forge script scripts/Quickstart.s.sol:$s --rpc-url $RPC --broadcast --code-size-limit 60000
+done
+```
+
+Each step prints the addresses it deployed and writes them to `deployments/quickstart.json`. The last step mints to both investors, unpauses the token, settles a transfer from Alice to Bob, and then has a second transfer **refused** by the compliance rule - that refusal is the point of the exercise, not a failure.
+
+**Only the first of the six is really yours.** `Step1_Platform` stands up the shared rails, which on a supported chain T-REX deploys once and every issuer uses. Steps 2 to 6 are the issuer's work, and they are the same whether the factory is yours or T-REX's. [Stand up a T-REX platform](/t-rex/platform) covers step 1 on its own; [Deploy a compliant token](/t-rex/deploy) covers the other five.
+
+<Callout type="warn">
+If you have run this before, delete `deployments/quickstart.json` before starting a new chain. Nothing ties the address book to a chain id, so a book left over from an earlier Anvil makes the later steps load addresses that have no code behind them on the new chain.
+</Callout>
+
+## Check it worked
+
+Read the chain back rather than trusting the scripts' own output:
+
+```bash
+TOKEN=$(jq -r .token deployments/quickstart.json)
+REGISTRY=$(cast call $TOKEN 'identityRegistry()(address)' --rpc-url $RPC)
+ALICE=0x90F79bf6EB2c4f870365E785982E1f101E93b906
+BOB=0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65
+
+cast call $TOKEN 'paused()(bool)' --rpc-url $RPC
+cast call $TOKEN 'totalSupply()(uint256)' --rpc-url $RPC
+cast call $TOKEN 'balanceOf(address)(uint256)' $ALICE --rpc-url $RPC
+cast call $TOKEN 'balanceOf(address)(uint256)' $BOB --rpc-url $RPC
+cast call $REGISTRY 'isVerified(address)(bool)' $ALICE --rpc-url $RPC
+cast call $REGISTRY 'isLocallyRegistered(address)(bool)' $ALICE --rpc-url $RPC
+```
+
+Six lines of output, in order:
+
+```text
+false     the token is unpaused
+1900      total supply
+900       Alice's balance
+1000      Bob's balance, exactly at the cap
+true      Alice is eligible
+false     Alice was never registered in the token's own registry
+```
+
+To start over, restart Anvil and delete `deployments/quickstart.json`.
+
+## What just happened
+
+A T-REX token is an ERC-20 that refuses transfers it is not allowed to make. Every movement passes two independent checks:
+
+* The **identity gate** asks whether the recipient is someone the token accepts: an identity holding a valid claim, for every topic the token requires, from an issuer the token trusts.
+* The **compliance gate** asks whether *this movement* is allowed: amounts, holder limits, who the counterparties are.
+
+They are independent, which is why the run ends the way it does. Alice is fully eligible and her second transfer is still refused - it would have pushed Bob over the 1,000-token balance cap.
+
+### See the two gates separately
+
+A failed transfer only tells you it failed. `UtilityChecker` answers each gate on its own, which is what an application shows a user instead of a raw revert (`contracts/utils/UtilityChecker.sol:98-121`). Continuing from the block above:
+
+```bash
+UC=$(jq -r .utilityChecker deployments/quickstart.json)
+SIG='getTransferStatus(address,address,address,uint256)(bool,bool,bool)'
+STRANGER=0x000000000000000000000000000000000000dEaD
+
+cast call $UC "$SIG" $TOKEN $ALICE $BOB 1 --rpc-url $RPC
+cast call $UC "$SIG" $TOKEN $ALICE $STRANGER 1 --rpc-url $RPC
+cast call $UC "$SIG" $TOKEN $BOB $ALICE 100 --rpc-url $RPC
+```
+
+`STRANGER` is an address with no identity at all. `cast` prints each boolean on its own line, so the three calls give nine lines with nothing separating them:
+
+```text
+true
+true
+false
+true
+false
+true
+true
+true
+true
+```
+
+Read them in groups of three, in the order you ran the calls. Within each group the booleans are: nothing is paused or frozen, then the **identity gate**, then the **compliance gate**.
+
+| Would-be transfer | Identity gate | Compliance gate | What it means |
+|---|---|---|---|
+| Alice → Bob, 1 more token | pass | **fail** | Bob is perfectly eligible. This specific movement would put him over the 1,000 cap. |
+| Alice → a stranger, 1 token | **fail** | pass | The stranger holds no KYC claim. No amount would be allowed, so there is nothing for the rules to object to. |
+| Bob → Alice, 100 tokens | pass | pass | Settles. |
+
+Two different refusals with two different fixes - onboard the stranger, or raise the cap. Telling them apart is the entire reason the gates are separate, and it is why a good T-REX application calls this before it ever submits a transaction.
+
+The last two checks in the previous block are worth a second look. Alice reads as **verified** but **not locally registered**. In v5, `registerIdentity` is optional: the registry falls back to the identity factory's binding when its own storage is empty. If you are coming from v4, this is the behaviour most likely to surprise you.
+
+## Where to go next
+
+* [**Deploy a compliant token, explained**](/t-rex/deploy) - steps 2 to 6 in full: what each call does, who performs it, what can go wrong, and what to change before a real deployment. This is the one to read.
+* [**Stand up a T-REX platform**](/t-rex/platform) - step 1 on its own. Only if you are bringing T-REX to a new chain; otherwise it is the step you will stop running once T-REX publishes addresses.
+* The explained guide's [What can go wrong](/t-rex/deploy#what-can-go-wrong) table covers the errors you are most likely to hit, each one tied to the test that pins it.

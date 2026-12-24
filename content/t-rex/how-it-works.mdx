@@ -1,0 +1,164 @@
+---
+title: How it works
+description: "The four flows of a T-REX v5 deployment, one diagram each: stand up a platform (once per chain), issue a token (once per token), onboard an investor (once per investor, reused by every token), move tokens (every transfer). Concepts only, no code. Written against T-REX 5.0.2."
+---
+
+A T-REX system is easier to learn as a handful of flows than as a pile of contracts. This page is four of them. Each one is a diagram, the steps in plain language, and the two or three things that surprise people.
+
+Read this after [**what T-REX is**](/t-rex) and before either [**Quickstart**](/t-rex/quickstart) or [**Deploy, explained**](/t-rex/deploy). No code here, and no function signatures except where a name is the thing worth remembering.
+
+<Callout>
+Written against T-REX `5.0.2` and ONCHAINID `4c6d074`. The official [T-REX docs](https://docs.t-rex.network/) track a development branch that is ahead of this tag, so a few names there differ from the ones here.
+</Callout>
+
+## The four arcs
+
+| Arc | Who drives it | How often |
+|---|---|---|
+| 1. Stand up a platform | T-REX, normally | Once per chain |
+| 2. Issue a token | Issuer | Once per token |
+| 3. Onboard an investor | Investor and KYC provider | Once per investor, for all tokens |
+| 4. Move tokens | Investor | Every transfer |
+
+The ordering matters: each arc assumes the one before it. The reason an issuer can deploy a token in a single call is that someone already did arc 1.
+
+## Arc 1 - Stand up a platform
+
+**What has to exist on a chain before anyone can issue a token?**
+
+```mermaid
+flowchart TD
+  OP([Platform operator])
+  OP -->|1| AM[AccessManager<br/>who may do what, platform-wide]
+  OP -->|2| IDF[IdentityFactory<br/>creates and tracks identities]
+  OP -->|3| IA[ImplementationAuthority<br/>holds the upgradeable blueprints]
+  OP -->|4| TF[TREXFactory<br/>deploys token suites]
+  OP -->|5| ISS([Issuer])
+  IDF -.-> VAL[Identity blueprint<br/>+ keys and claims module]
+  IA -.-> B[Five blueprints:<br/>token, registry, storage,<br/>compliance, permissions]
+  AM -.->|governs| IDF
+  AM -.->|governs| TF
+```
+
+**What happens**
+
+1. Deploy an **AccessManager**. Everything else on the platform answers to it.
+2. Deploy the **IdentityFactory**, plus the blueprint an identity is made from and the module that will hold its keys and claims.
+3. Deploy the **ImplementationAuthority** and give it five blueprints, one per contract a token suite is made of.
+4. Deploy the **TREXFactory** and point it at the other two.
+5. Grant the issuer permission to deploy tokens and create identities.
+
+**Worth knowing**
+
+- This happens **once per chain**, and the result is shared by every token on that chain, so for most issuers this arc is somebody else's work: you are handed a `TREXFactory` address and a role. A second issuer arriving later deploys nothing from this arc.
+- The five blueprints are the reason a suite can be upgraded later without redeploying it. Every token suite points at the same blueprints, so publishing a new one moves every suite that follows it.
+- The permission names the operator grants here are **chosen by the platform**, not defined by T-REX. Ours are `TOKEN_ISSUER` and `IDENTITY_ISSUER`; another platform may call them something else.
+
+**In the code:** `scripts/Quickstart.s.sol`, `Step1_Platform`, and the long version in [Stand up a T-REX platform](/t-rex/platform) — its own page, because on a supported chain this arc is not the issuer's work. Today you still run it yourself, because T-REX has published no addresses.
+
+This arc is the local-chain shape of a real deployment: same contracts, same order. Production adds deterministic addressing, multisig custody and a checked address table, which change who holds the roles and where things land, not what gets deployed.
+
+## Arc 2 - Issue a token
+
+**How does one call produce five wired-together contracts?**
+
+```mermaid
+flowchart TD
+  ISS([Issuer]) -->|one call: name, symbol,<br/>rules, trusted issuers| TF[TREXFactory]
+  TF --> T[Token]
+  TF --> R[Registry<br/>who may hold this token]
+  TF --> S[Storage<br/>wallet to identity]
+  TF --> C[Compliance<br/>what may move]
+  TF --> P[Permissions<br/>who may call what]
+  TF -.->|commissions, then<br/>hands the keys over| ISS
+  C -.->|binds| M[Rule modules]
+```
+
+**What happens**
+
+1. The issuer calls the factory once, describing the token, which compliance rules to bind, and which claim topics and claim issuers to trust.
+2. The factory deploys all five contracts and wires them to each other.
+3. The factory sets up every permission in the new suite, hands ownership to the issuer, and gives up its own access.
+4. The token exists, and it is **paused**.
+
+**Worth knowing**
+
+- Addresses are **deterministic**. They depend on the factory's address, a salt the issuer picks, and which contract it is. The same factory and salt on another chain give the same token address, which is what makes cross-chain deployment tractable.
+- Letting the factory create the permissions contract is not a convenience, it is the supported path. Supplying your own leaves the suite inert, because the call that commissions it cannot be reached from a normal transaction.
+- A new suite starts paused on purpose. Minting works while paused; transfers do not. Arc 4 cannot run until someone unpauses.
+
+**In the code:** `scripts/Quickstart.s.sol`, Step 3. Also [Step 3 of Deploy, explained](/t-rex/deploy#step-3-deploy-the-token-suite).
+
+## Arc 3 - Onboard an investor
+
+**How does a wallet become allowed to hold a permissioned token?**
+
+```mermaid
+flowchart TD
+  W([Investor wallet]) -->|1. create| ID[Investor identity<br/>an account, not a record]
+  IDF[IdentityFactory] -.->|remembers<br/>wallet to identity| ID
+  KYC([KYC provider]) -->|2. asks what to sign| KI[KYC provider's<br/>own identity]
+  KI -.->|a digest| KYC
+  KYC -->|3. signs it| SIG[Signed claim<br/>KYC passed]
+  SIG -->|4. attached| ID
+  ID -.->|5. read at transfer time| REG[Token registry]
+```
+
+**What happens**
+
+1. An identity is created for the investor, and the factory records which wallet it belongs to.
+2. The KYC provider asks its **own** identity what digest to sign for this claim about this investor.
+3. The provider signs that digest off-chain, after doing the actual KYC work off-chain too.
+4. The signed claim is attached to the investor's identity.
+5. At transfer time, the token's registry resolves the wallet to the identity and checks the claim.
+
+**Worth knowing**
+
+- A claim is **evidence, not a rule**. It says an issuer attested something about this identity. What topics are required and which issuers are trusted is the registry's policy, set in arc 2.
+- One identity, many wallets, every token on the chain. A second wallet for the same investor inherits the claims with no new KYC, and so does a second issuer's token.
+- Registering the investor with the token is **optional**. If the wallet is already bound at the factory, the token's registry finds it there. You register locally when you need a country code or a wallet the factory does not know.
+- The signature is not a signed hash. It is wrapped in an envelope that names who signed, which is what lets a passkey or a hardware key be a claim signer rather than only an Ethereum address. A plain signed hash is rejected.
+
+**In the code:** `scripts/Quickstart.s.sol`, Steps 2 and 5. Also [Step 5 of Deploy, explained](/t-rex/deploy#step-5-make-investors-eligible).
+
+## Arc 4 - Move tokens
+
+**What happens when someone transfers a permissioned token?**
+
+```mermaid
+sequenceDiagram
+    participant A as Alice's wallet
+    participant T as Token
+    participant R as Registry
+    participant C as Compliance
+    A->>T: transfer(bob, 100)
+    T->>T: not paused, neither wallet frozen,<br/>Alice has the balance
+    T->>R: may Bob hold this token?
+    R-->>T: gate 1
+    T->>C: is this movement allowed?
+    C-->>T: gate 2
+    T->>T: move the balances
+    T->>C: record that it happened
+```
+
+**What happens**
+
+1. The token checks the ordinary things first: it is not paused, neither wallet is frozen, Alice has the balance.
+2. **Gate 1** asks the registry whether the **recipient** may hold this token at all.
+3. **Gate 2** asks the compliance whether this particular movement is allowed.
+4. Only if both pass do the balances move, and the compliance is told so it can keep counting.
+
+**Worth knowing**
+
+- **The two gates are independent, and both have to pass.** Fully eligible and still refused is the normal case, not an error. A balance cap refuses a transfer to someone who passed KYC years ago.
+- **Only the recipient is checked for eligibility.** The sender is checked for pause, frozen status and balance, never for eligibility. Someone who loses their KYC claim can still send what they hold.
+- **Rules answer with an amount, not yes or no.** Each bound rule says the largest amount it would permit, and the smallest answer across all of them wins. A refusal is just that number being smaller than what you asked for.
+- An agent can force a transfer past gate 2, but **not** past gate 1 or the pause. A forced transfer is privileged, not exempt.
+
+**In the code:** `scripts/Quickstart.s.sol`, Step 6 ends by asking both gates separately and printing the answers. The contract path is `ERC3643Token.sol:501`, with the gates at `:517` and `:518`.
+
+## Where to go next
+
+- **Run it.** [Quickstart](/t-rex/quickstart) does arcs 1 to 4 in about three minutes on a local chain.
+- **Understand each step.** [Deploy, explained](/t-rex/deploy) takes the same four arcs apart, one deployment step at a time.
+- **Read the contracts.** The official [T-REX reference](https://docs.t-rex.network/reference) has a page per contract.

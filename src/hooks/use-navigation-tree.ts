@@ -53,7 +53,8 @@ export function useNavigationTree() {
 			pathname.startsWith("/community-contracts") ||
 			pathname.startsWith("/upgrades-plugins") ||
 			pathname.startsWith("/wizard") ||
-			pathname.startsWith("/upgrades")
+			pathname.startsWith("/upgrades") ||
+			pathname.startsWith("/t-rex")
 		) {
 			sessionStorage.setItem("lastEcosystem", "ethereum");
 		} else {
