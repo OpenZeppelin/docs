@@ -1,0 +1,249 @@
+---
+title: Stand up a T-REX platform
+description: "The contracts that exist once per chain before anyone can issue a token: the ONCHAINID identity layer, the T-REX implementations, the implementation authority and the TREXFactory, governed by one AccessManager. Platform-operator work, not issuer work. Written against T-REX 5.0.2 and ONCHAINID 4c6d074."
+---
+
+Before anyone can issue a token on a chain, a **platform** has to exist there: an identity layer, a set of implementation contracts, and a factory that clones them into suites. It is deployed **once per chain** and shared by every token on it.
+
+**Issuers do not do this.** They deploy suites against a platform that already exists, rather than standing up their own rails. So this page describes work that, on a chain that already has a platform, is not yours.
+
+<Callout type="warn">
+**Most readers will never run this for real.** If you are issuing a token, you need a `TREXFactory` address and a role, not this guide - go to [**Deploy a compliant token**](/t-rex/deploy), which starts from exactly that.
+
+Two reasons to be here. One: **you are developing locally** and need a factory to deploy against, which is everyone today, because no platform addresses have been published. Two: you are bringing T-REX to a chain that does not have a platform, and are taking on the operator's job - upgrades, role custody, and every suite on that chain depending on you.
+</Callout>
+
+No platform addresses have been published on any public network, verified against the `5.0.2` README. Until that changes, every platform is one somebody deployed - including the one you develop against - and this page is how.
+
+## Who this page is for
+
+| Arc | Who drives it | How often | Where |
+|---|---|---|---|
+| **Stand up a platform** | **Platform operator** | **Once per chain** | **This page** |
+| Issue a token | Issuer | Once per token | [Deploy a compliant token](/t-rex/deploy) |
+| Onboard an investor | Issuer and KYC provider | Once per investor | [Deploy a compliant token](/t-rex/deploy) |
+| Move tokens | Investor | Every transfer | [Deploy a compliant token](/t-rex/deploy) |
+
+For the shape of all four without code, read [**How it works**](/t-rex/how-it-works) first.
+
+## Setup
+
+Clone the T-REX repository and build it. The repo pins no Foundry version; CI tracks `stable` - the versions this guide was run with are in the table above.
+
+```bash
+git clone https://github.com/T-REX-Network/T-REX.git
+cd T-REX && git checkout 5.0.2
+forge soldeer install
+forge build contracts
+mkdir -p deployments
+```
+
+<Callout>
+`deployments/` is gitignored, so a fresh clone does not have it. The steps below write their address
+book there, and `vm.writeJson` will not create a missing directory: without that `mkdir`, step 1
+deploys everything and then reverts with `failed to open file ".../deployments/quickstart.json"`.
+</Callout>
+
+
+Then create `scripts/Quickstart.s.sol`. One file holds every step of both this page and [Deploy a compliant token](/t-rex/deploy); the full listing is [in that guide](/t-rex/deploy#setup). This page runs the first script contract in it, `Step1_Platform`.
+
+In a second terminal, start a local chain:
+
+```bash
+anvil --code-size-limit 60000
+```
+
+<Callout type="warn">
+**The raised code-size limit is required on Anvil.** ONCHAINID's `IdentityFactory` is 25,141 bytes when compiled under T-REX's profile, above the 24,576-byte EIP-170 limit. Start Anvil without it and the factory's deployment reverts on-chain with `CreateContractSizeLimit` — visible only in Anvil's log, while `forge script` appears to hang.
+
+Passing `--code-size-limit 60000` to `forge script` as well keeps its local simulation consistent with the node. Without it, forge prints ``Error: `Unknown1` is above the contract size limit (25141 > 24576)`` and **carries on anyway** — on `forge 1.5.1-stable` the run still completes. Treat that line as a warning, not the failure.
+
+This is a local convenience only. ONCHAINID's own build uses `via_ir = true`, which brings the factory under the limit. **On a real network, deploy ONCHAINID from its own build.**
+</Callout>
+
+Every step runs the same way. Set this once:
+
+```bash
+export RPC=http://127.0.0.1:8545
+step() { forge script --rpc-url $RPC --broadcast --code-size-limit 60000 "$@"; }
+```
+
+`step` is a shell function rather than an alias on purpose: an alias is only expanded by an interactive shell, so the commands below would fail if you put them in a `.sh` file. The function works either way.
+
+
+## Deploy the platform
+
+The platform has two halves. ONCHAINID is the identity layer: an `IdentityFactory`, the modules a new identity is assembled from, and a policy for each kind of identity saying who may create it. T-REX adds the implementation contracts every suite runs, an implementation authority that versions them, and the `TREXFactory`. One OpenZeppelin `AccessManager` governs all of it.
+
+<Callout>
+**This is the local-chain shape of a real deployment, not a simplified sketch.** The same contracts, in the same order, wired the same way, and the identity beacon is created exactly as it is in production.
+
+A production deployment adds three things on top, none of which change what exists here:
+
+- **Deterministic addressing**, so the platform lands at the same addresses on every chain, rather than wherever a fresh account's nonce puts it.
+- **Multisig custody**, so no single key holds the platform roles, with separate signers for deployment, upgrades and day-to-day operations, and time delays on the dangerous ones.
+- **A published address table** that the deployment scripts check the build against, refusing to send anything if the two disagree, and resuming safely if a run stops half way.
+
+What changes for mainnet is how each contract is addressed and who ends up holding the roles. Which contracts exist, and what they do, is what you see below.
+</Callout>
+
+```solidity title="scripts/Quickstart.s.sol — Step1_Platform (excerpt)"
+// One AccessManager governs the platform: the identity factory, the TREX factory and its upgrades.
+AccessManager accessManager = new AccessManager(platform);
+
+// --- ONCHAINID: the identity layer every token on this chain shares ---
+IdentityFactory idFactory = new IdentityFactory(address(accessManager));
+KeyApprovalModule keyApproval = new KeyApprovalModule();
+ReputationRegistry reputation = new ReputationRegistry(address(accessManager), address(idFactory));
+ERC734Validator validator = new ERC734Validator(address(idFactory), address(reputation));
+idFactory.initializeBeacon(address(new Identity(address(validator), address(idFactory))));
+
+// Who may create which kind of identity. (type, role, selfDeployable, singleBinding)
+Structs.ModuleInstall[] memory modules = _identityModules(address(keyApproval), address(validator));
+idFactory.setIdentityTypePolicy(IdentityTypes.INDIVIDUAL, IDENTITY_ISSUER, false, false);
+idFactory.setIdentityTypePolicy(IdentityTypes.CLAIM_ISSUER, IDENTITY_ISSUER, false, false);
+idFactory.setIdentityTypeModules(IdentityTypes.INDIVIDUAL, modules);
+idFactory.setIdentityTypeModules(IdentityTypes.CLAIM_ISSUER, modules);
+idFactory.setIdentityTypeModules(IdentityTypes.ASSET, modules);
+
+// --- T-REX: one implementation of each suite contract, and the factory that clones them ---
+// (Token, TREXRegistry, IdentityRegistryStorage, ModularCompliance, TREXAccessManager)
+// From 5.0.2 the three network singletons take no constructor arguments. Deploy each
+// implementation, then an ERC1967Proxy that calls `initialize` in the same transaction.
+// Every address handed on afterwards is the proxy's.
+TREXImplementationAuthority authority = TREXImplementationAuthority(
+    address(
+        new ERC1967Proxy(
+            address(new TREXImplementationAuthority()),
+            abi.encodeCall(
+                TREXImplementationAuthority.initialize,
+                (address(accessManager), VersionLib.pack(5, 0, 0), impls)
+            )
+        )
+    )
+);
+TrustedGatewayRegistry gateways = TrustedGatewayRegistry(
+    address(
+        new ERC1967Proxy(
+            address(new TrustedGatewayRegistry()),
+            abi.encodeCall(TrustedGatewayRegistry.initialize, (address(accessManager)))
+        )
+    )
+);
+TREXFactory factory = TREXFactory(
+    address(
+        new ERC1967Proxy(
+            address(new TREXFactory()),
+            abi.encodeCall(
+                TREXFactory.initialize,
+                (address(authority), address(idFactory), address(gateways), address(accessManager))
+            )
+        )
+    )
+);
+
+// Map every platform function to the role that owns it.
+AccessManagerSetupLib.setupTREXImplementationAuthorityRoles(accessManager, address(authority));
+AccessManagerSetupLib.setupTrustedGatewayRegistryRoles(accessManager, address(gateways));
+AccessManagerSetupLib.setupTREXFactoryRoles(
+    accessManager,
+    address(factory),
+    TOKEN_ISSUER, // may call deployTREXSuite
+    RolesLib.platform(RolesLib.PlatformRole.VERSION_MANAGER),
+    RolesLib.platform(RolesLib.PlatformRole.INTEROP_MANAGER),
+    RolesLib.platform(RolesLib.PlatformRole.OWNER)
+);
+// Lets the factory mint each new token its own ONCHAINID (ASSET type, ASSET_DEPLOYER role).
+AccessManagerSetupLib.setupIdentityFactoryPolicy(accessManager, idFactory, address(factory));
+
+// The issuer may deploy suites and onboard identities.
+accessManager.grantRole(TOKEN_ISSUER, issuer, 0);
+accessManager.grantRole(IDENTITY_ISSUER, issuer, 0);
+```
+
+The step ends by deploying two shared services: a `MaxBalancePerIdentityModule` that any suite can bind as a compliance rule, and the `UtilityChecker` that answers "would this transfer go through?" without sending it.
+
+```bash
+step scripts/Quickstart.s.sol:Step1_Platform
+```
+
+You should see `ONCHAIN EXECUTION COMPLETE & SUCCESSFUL.` and a new `deployments/quickstart.json` holding the platform's addresses.
+
+<details>
+<summary>Platform roles: which are T-REX's and which are yours</summary>
+
+T-REX defines four platform roles in `RolesLib.PlatformRole`: `OWNER`, `VERSION_MANAGER`, `ASSET_DEPLOYER` and `INTEROP_MANAGER`. **It does not define a role for deploying suites or creating identities.** The platform names those itself. `RolesLib.platform(bytes32 name)` hashes any name into a platform role id, so a new role needs no release.
+
+This guide uses `TOKEN_ISSUER` (may call `deployTREXSuite`) and `IDENTITY_ISSUER` (may create investor and claim-issuer identities). Those are the names T-REX's own test suite uses. They are not built in.
+
+`setupTREXFactoryRoles` maps the factory's six functions to four roles you choose:
+
+| Factory function | Role in this guide | Decides |
+|---|---|---|
+| `deployTREXSuite`, `deployTREXSuiteIsolated` | `TOKEN_ISSUER` | Who may deploy tokens |
+| `setImplementationAuthority` | `VERSION_MANAGER` | Which code new suites run |
+| `upgradeToAndCall` | `VERSION_MANAGER` | The factory's own code |
+| `setTrustedGatewayRegistry` | `INTEROP_MANAGER` | Which bridges new tokens trust |
+| `setIdFactory` | `OWNER` | Which identity factory new tokens use |
+
+`upgradeToAndCall` is mapped on the implementation authority and the trusted gateway registry too. A singleton's code is a code change like any other, so it waits on `VERSION_MANAGER`; left unmapped it would resolve to `ADMIN_ROLE` and skip that delay.
+
+It refuses a suite-deployer role equal to any of the other three, `ADMIN_ROLE` as the suite-deployer role, and the public role for any of them. Otherwise anyone who can deploy a token could change what every later token gets.
+
+</details>
+
+<details>
+<summary>Identity types and who may create them</summary>
+
+ONCHAINID types every identity: `INDIVIDUAL`, `CORPORATE`, `CLAIM_ISSUER`, `ASSET` and others. For each type the platform sets a policy with `setIdentityTypePolicy(type, role, selfDeployable, singleBinding)`:
+
+* **role**: who may call `createIdentityFor` for this type.
+* **selfDeployable**: whether a wallet may create its own identity of this type. This guide turns it off, so investor identities only come from the issuer.
+* **singleBinding**: whether the identity binds to exactly one account and can never be relinked. `setupIdentityFactoryPolicy` turns it on for `ASSET`, the type of a token's own identity.
+
+Each type also needs a **module bundle** (`setIdentityTypeModules`), the modules a new identity is assembled from. An identity of a type with no bundle cannot initialize. The script's `_identityModules` is the same 19-module bundle ONCHAINID's `scripts/DeployOnchainID.s.sol` registers for every type.
+
+**One access manager or two.** This guide uses one `AccessManager` for both ONCHAINID and T-REX. ONCHAINID's own deployment script creates its own. If you do that, call `setupIdentityFactoryPolicy` against the **IdentityFactory's** manager: the factory resolves the `ASSET_DEPLOYER` role there. On the wrong manager, every deployment that lets the factory create the token's identity reverts with `NotAuthorizedForIdentityType`.
+
+</details>
+
+<details>
+<summary>What step 1 deploys</summary>
+
+| Contract | Count | Purpose |
+|---|---|---|
+| `AccessManager` | 1 | Platform permissions |
+| `IdentityFactory` + identity beacon | 1 | Creates identities, links wallets to them |
+| `KeyApprovalModule`, `ERC734Validator`, `ReputationRegistry` | 1 each | Identity modules: keys, claims, signature checks |
+| `Token`, `TREXRegistry`, `IdentityRegistryStorage`, `ModularCompliance`, `TREXAccessManager` | 1 each | Implementations every suite proxies to |
+| `TREXImplementationAuthority` | 1 | Holds the beacons; publishing a new version upgrades every suite that follows it |
+| `TrustedGatewayRegistry` | 1 | Bridges new tokens trust, for cross-chain use |
+| `TREXFactory` | 1 | Deploys suites |
+| `MaxBalancePerIdentityModule` (proxy) | 1 | A compliance rule any suite can bind |
+| `UtilityChecker` (proxy) | 1 | Off-chain pre-flight checks |
+
+</details>
+
+
+## What you have now
+
+A platform. Nothing on it yet issues anything.
+
+`deployments/quickstart.json` now holds the two addresses an issuer needs from you - the `TREXFactory` and the `IdentityFactory` - plus the implementation authority, the gateway registry, the shared compliance module and the `UtilityChecker`.
+
+```bash
+jq '{trexFactory, identityFactory}' deployments/quickstart.json
+```
+
+Two more things an issuer needs, which are not addresses:
+
+- the role that lets them call `deployTREXSuite` - `TOKEN_ISSUER` in this guide, a name the platform chooses rather than one T-REX defines,
+- the role that lets them create investor and claim-issuer identities, `IDENTITY_ISSUER`, or somebody who holds it and will create identities on their behalf.
+
+The last two lines of the script above grant both to the issuer account.
+
+## Next
+
+[**Deploy a compliant token**](/t-rex/deploy) picks up from here. It starts at step 2 and assumes a factory address - the one this page produced, or one you were handed. Nothing in that guide changes between the two cases.
+
+Step numbers are continuous across the two pages, and they match the script contract names - `Step1_Platform` here, `Step2_ClaimIssuer` onward there - so a step number always names the contract that runs it.
