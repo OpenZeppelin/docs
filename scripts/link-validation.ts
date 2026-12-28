@@ -10,6 +10,7 @@ import { source } from "@/lib/source";
 import { writeFileSync } from "fs";
 import {
 	arbitrumStylusTree,
+	cantonTree,
 	ethereumEvmTree,
 	impactTree,
 	midnightTree,
@@ -213,6 +214,7 @@ async function validateNavigationUrls(
 		"Ethereum & EVM": ethereumEvmTree,
 		"Arbitrum Stylus": arbitrumStylusTree,
 		Stellar: stellarTree,
+		Canton: cantonTree,
 		Midnight: midnightTree,
 		Starknet: starknetTree,
 		"Zama FHEVM": zamaTree,
