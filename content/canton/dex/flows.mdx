@@ -8,7 +8,7 @@ title: Flows
 2. The trader registers a party with a wallet signature or links one through a [CIP-0103 wallet](/canton/dex/integration#connect-a-cip-0103-wallet).
 3. After verification, the operator exercises `VenueDelegation_GrantPoolAccess` per pool. `dvv` signs each `PoolAccess` grant. The trader observes it.
 
-Requests and settlements check grants against `PoolConfig`. To revoke access, exercise `VenueDelegation_RevokePoolAccess` with the current configuration for each of the trader's grants in that pool.
+Requests and settlement require a current matching grant. A replacement grant can satisfy the settlement check. To revoke access, exercise `VenueDelegation_RevokePoolAccess` with the current configuration for each of the trader’s grants in that pool.
 
 ## Pool Creation
 
@@ -17,7 +17,9 @@ Requests and settlements check grants against `PoolConfig`. To revoke access, ex
 3. The operator exercises `PoolFactory_ProposePool` to validate instruments, precisions, fees, and seed allocations.
 4. Before the deadline, `dvv` accepts the `PoolProposal` through `PoolProposal_Accept`. One transaction settles the seed and creates `Pool`, `PoolConfig`, the funded `PoolState`, and a `LiquidityReceipt`.
 
-Use positive seed amounts below `10^14` with a product below `10^18`. Use deposits for larger pools.
+The contracts allow a separate seed provider. In the app, the operator funds both legs and `dvv` reviews the proposal. The app closes review 105 seconds before the settlement deadline to allow time for signing and ledger-time tolerance.
+
+Use positive seed amounts below `10^14`. Their product, rounded to ten decimal places, must be below `10^18`. Use deposits for larger pools.
 
 The seed ratio sets the price. The pool rounds `sqrt(baseAmount × quoteAmount)` down to ten decimal places for `lockedSupply`. These unminted shares count toward LP supply. Nobody can redeem them.
 
@@ -43,15 +45,21 @@ Traders must differ from `dvv` and the operator. Supply one available holding pe
 
 `PoolAccess_RequestSwap` locks `amountIn`. The output allocation carries `minOut` in its metadata.
 
-The operator supplies `amountOut` to `VenueDelegation_SettleSwaps`, which calls `Pool_SettleSwaps`. The output must match token precision, exceed zero, and meet `minOut`. The [constant-product output](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Math.daml) after the input fee sets the maximum. Both legs settle in full. LP supply stays constant.
+The operator submits the batch through `VenueDelegation_SettleSwaps`. For each swap, `Pool_SettleSwaps` uses the current reserves, including changes from earlier swaps in that batch. It [rounds the input after fees down](https://github.com/OpenZeppelin/canton-dex/blob/main/app/contracts/daml/Lib/Math.daml) to the input token’s precision, then rounds the constant-product output down to the output token’s precision.
+
+The pool skips the swap if the result is zero or below `minOut`. Otherwise the trader pays the full input, the pool pays the calculated output, and LP supply stays constant.
 
 ## Cancellation and Recovery
 
-The operator exercises `VenueDelegation_CancelRequest` with the settlement ID, allocation IDs, and reason. `Pool_CancelRequest` calls `Allocation_Cancel` as `dvv` to return funds.
+Skipped requests retain active allocations. The pool reports each reason. The backend can defer liquidity requests during simulation and tries to cancel skipped ones. It can retry swaps below `minOut` after state or configuration changes.
+
+In a running pool, the backend automatically tries to cancel both allocations of a swap still queued at the settlement deadline. It can cancel earlier if the trader’s grant is revoked or the swap reaches its retry limit.
+
+The operator exercises `VenueDelegation_CancelRequest` with the settlement ID, allocation IDs, and reason. `Pool_CancelRequest` calls `Allocation_Cancel` as `dvv` to return funds. The pool records the reason without evaluating it.
 
 Use only allocation IDs from the request result. Cancel both swap allocations together. For liquidity, cancel every active allocation.
 
-After expiry, traders can exercise `Allocation_Withdraw` on each active allocation at its registry without a grant or operator.
+After the deadline, traders can exercise `Allocation_Withdraw` on each active allocation at its registry without a grant or operator approval. They still need a participant hosting their party to submit the withdrawal. See [Recover Expired Swap Allocations](/canton/dex/integration#recover-expired-swap-allocations).
 
 ## Pause and Resume
 
