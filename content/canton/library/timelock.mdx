@@ -1,0 +1,76 @@
+---
+title: Timelock
+---
+
+Timelock delays privileged operations. Scheduling fixes the typed parameters of each operation contract.
+
+## Packages
+
+- `openzeppelin-api-timelock-v1` exports the frozen interfaces and types in `OpenZeppelin.Api.TimelockV1`.
+- `openzeppelin-timelock-utils` exports `OpenZeppelin.Timelock.Utils` and requires the API.
+
+The packages are not released. [Build them from source](/canton/get-started#build-the-other-packages-from-source).
+
+## Interfaces
+
+- `Timelock` exposes the `authority`, `TimelockConfig`, and `Pending` list.
+- `Operation` names `executors` and `cancellers`. With `executors = None`, anyone who sees all required contracts can execute.
+- `Operation` requires `Timelocked`, which exposes `readyAt` and optional `expiresAt` to off-ledger readers.
+
+## Integration
+
+Use three contracts, as in the [treasury example](https://github.com/OpenZeppelin/canton-contracts/blob/main/examples/timelock/treasury/daml/OpenZeppelin/Examples/Timelock/Treasury.daml#L118-L155).
+
+1. Give the governed config a resource identifier and no choices. Make executors observers.
+2. Each business choice must fetch the config and match its signatories and identifier against the business contract.
+3. On the timelock, store the config ID and initialize `pending` to `[]`. Check the policy with `isValidConfig config` in `ensure`. It requires `minDelay >= 0` and, if set, `gracePeriod > 0`. Zero `minDelay` disables the delay.
+4. Write one operation template per operation kind, with the typed parameters, `readyAt`, and `expiresAt`. Implement `Operation` and `Timelocked` on it. The `authority` must sign the timelock and every operation. All operation signatories must sign the timelock. Give executors and cancellers access to both.
+5. The proposer controls a consuming schedule choice. Validate parameters. Create the operation with times from `scheduleAt config readyAt` and the successor timelock with `addPending op pending`.
+6. Validate policy changes with `requireValidConfig`. Schedule them under the current policy. Install them in `apply`. A new policy applies only to later schedules.
+
+## Operation Lifecycle
+
+Set `target` to the current timelock ID. Each choice forwards its controller as `actor`. Refresh the ID after scheduling, execution, cancellation, or cleanup.
+
+| Choice | Requirement | Timelock choice and `DropReason` |
+| --- | --- | --- |
+| `Operation_Execute` | Executor, `readyAt <= ledger time` and `ledger time < expiresAt` if set | `Timelock_Apply` |
+| `Operation_Cancel` | Canceller while pending | `Timelock_Drop` with `CancelOperation` |
+| `Operation_Cleanup` | Anyone at or after `expiresAt` | `Timelock_Drop` with `CleanupOperation` |
+
+Implement `Timelock` with `applyOperation` in `applyImpl` and `dropOperation` in `dropImpl`. These functions check pending membership, shared authority, permissions, and timing. The interface does not. Both functions archive the operation and timelock before calling `apply` or `unschedule`.
+
+In `apply`, use `fromInterface` to identify the operation and update the config. Both methods must create a successor with exactly the remaining pending entries.
+
+## Failure Statuses
+
+Each [status](/canton/library#failure-statuses) uses the prefix `openzeppelin.com/timelock-`.
+
+| Status | `errorId` suffix | Raised by |
+| --- | --- | --- |
+| `invalidConfigFailure` | `invalid-config` | Schedule functions, `requireValidConfig` |
+| `delayTooShortFailure` | `delay-too-short` | `scheduleAt`, `scheduleAfter` |
+| `invalidAuthorityFailure` | `invalid-authority` | Lifecycle functions |
+| `notPendingFailure` | `not-pending` | Lifecycle functions, `takePending` |
+| `notExecutorFailure` | `not-executor` | `applyOperation` |
+| `notCancellerFailure` | `not-canceller` | `dropOperation` |
+| `pendingMismatchFailure` | `pending-mismatch` | Lifecycle functions |
+| `notReadyFailure` | `not-ready` | `applyOperation`, `requireReady` |
+| `expiredFailure` | `expired` | `applyOperation`, `requireReady` |
+| `notExpiredFailure` | `not-expired` | `dropOperation`, `requireExpired` |
+
+## Security Considerations
+
+- Require operations for privileged changes. Have the protected parties govern package vetting. Upgrades can change `apply`.
+- Signatories can bypass the delay by duplicating the timelock or config. Duplication requires every signatory.
+- Operation signatories can archive an operation without a canceller check. The lifecycle choices cannot remove its pending entry. Add a recovery choice such as `TreasuryTimelock_Prune`.
+- Cap the pending list and bound `readyAt` when scheduling. Updates copy or scan the list.
+
+## Time on Canton
+
+The synchronizer's [ledger-time tolerance](https://github.com/OpenZeppelin/canton-contracts/blob/main/packages/security/timelock-utils/README.md#time-on-canton) `T` defaults to one minute.
+
+- With equal tolerances, the minimum record-time delay is `max(0, minDelay - 2*T)`.
+- Cleanup requires at least `gracePeriod - T` after `readyAt` in record time. Set `gracePeriod` to hours or days to allow for executor submission.
+- `scheduleAt` requires `ledger time <= readyAt - minDelay`. Add a margin to `readyAt` above `ledger time + minDelay`. Use `scheduleAt` for external preparation.
+- `scheduleAfter` computes `readyAt` from ledger time using `getTime`, which limits preparation time.

@@ -2,43 +2,50 @@
 title: Library
 ---
 
-The OpenZeppelin library for Canton is a set of foundational Daml modules that other packages and applications compose on top of. It brings the patterns developers know from OpenZeppelin's Solidity contracts (role-based access control, ownership, emergency stop) to Daml, adapted to Canton's authorization and privacy model rather than translated literally.
-
-<Callout type="warn">
-  Experimental and work in progress. All library packages are version 0.x,
-  unaudited, and not yet a stable public API: interfaces may change before a
-  1.0 release, and they are not intended for production use. Source:
-  [`experiments/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/experiments)
-  in `OpenZeppelin/canton-contracts`; packages move to `packages/` when they
-  are released.
-</Callout>
-
 ## Packages
 
-Each primitive ships as its **own independent Daml package**: its own DAR, with no dependency on the others, so a consumer imports only what it needs:
+Each package has one DAR. The [audit](https://github.com/OpenZeppelin/canton-contracts/tree/main/audits) covers the Daml sources of the three token packages at release `1.0.0`. The other ten packages have no release. [Get the DARs or build from source](/canton/get-started).
 
-- **[Access Control](/canton/library/access-control)**: role-based authorization, the `AccessControl.sol` analogue. An admin grants named roles as bearer credentials; gated choices verify the presented grant.
-- **[Ownable](/canton/library/ownable)**: single-owner authorization for privileged actions, the `Ownable2Step.sol` analogue. Ownership transfer is a two-step handshake, because in Daml a new owner is a signatory and cannot be bound unilaterally.
-- **[Pausable](/canton/library/pausable)**: an emergency stop, the `Pausable.sol` analogue. An authorized party halts and resumes sensitive choices; pause is origination control on a keyless ledger.
+| Component | Package | Public modules |
+| --- | --- | --- |
+| [Token (CIP-0112)](/canton/library/token) | `openzeppelin-token-cip112-types-v1` | `OpenZeppelin.Token.Cip112.TypesV1` |
+| | `openzeppelin-token-cip112-utils` | `OpenZeppelin.Token.Cip112.Utils.*` |
+| | `openzeppelin-token-cip112-v1` | `OpenZeppelin.Token.Cip112.V1.*` |
+| [Scoped Authorization Grant](/canton/library/scoped-authorization-grant) | `openzeppelin-scoped-authorization-grant-v1` | `OpenZeppelin.ScopedAuthorizationGrantV1` |
+| [Pausable](/canton/library/pausable) | `openzeppelin-api-pausable-v1` | `OpenZeppelin.Api.PausableV1` |
+| | `openzeppelin-pausable-utils` | `OpenZeppelin.Pausable.Utils` |
+| [Timelock](/canton/library/timelock) | `openzeppelin-api-timelock-v1` | `OpenZeppelin.Api.TimelockV1` |
+| | `openzeppelin-timelock-utils` | `OpenZeppelin.Timelock.Utils` |
+| [Async Vault](/canton/library/vault) | `openzeppelin-api-async-vault-v1` | `OpenZeppelin.Api.AsyncVaultV1` |
+| | `openzeppelin-async-vault-types-v1` | `OpenZeppelin.AsyncVault.TypesV1` |
+| | `openzeppelin-async-vault-utils` | `OpenZeppelin.AsyncVault.Utils.*` |
+| | `openzeppelin-async-vault-v1` | `OpenZeppelin.AsyncVaultV1` |
+| | `openzeppelin-async-vault-permits-v1` | `OpenZeppelin.AsyncVaultPermitsV1` |
 
-## Design Philosophy
+## Package Roles
 
-**Independence at the package boundary.** Daml has no inheritance, and its unit of reuse is the DAR. The library therefore delivers OpenZeppelin's decoupled-module promise at the package level: three packages, three DARs, zero cross-dependencies. A project that only needs pausing imports only `openzeppelin-pausable-v1`.
+- **API** packages define frozen interfaces, views, and API types. Smart Contract Upgrade (SCU) cannot change interfaces or exceptions.
+- **Types** packages define stored records. Storing a record binds your template to that package. Upgrades only append `Optional` fields.
+- **Utils** packages supply choice bodies and checks. They define no templates, interfaces, exceptions, or serializable types. SCU ignores these packages. You can replace or drop them.
+- **Templates** implement choices and support SCU. Use the supplied templates or [customize `HoldingOps` and `VaultPolicy`](/canton/library/hooks) in your own templates.
 
-**Versioned packages and modules.** Each component is released as a versioned package (`openzeppelin-<component>-v1`) with a matching module suffix (`OpenZeppelin.<Component>V1`). Compatible upgrades keep the package name; a breaking change ships as a sibling `-v2` package instead of mutating `-v1`.
+Call the utils checks from your template methods. The interface alone cannot enforce them. To apply a fix, rebuild with the updated utils DAR and upgrade your package through SCU.
 
-**Adapted, not transliterated.** Where Daml's model differs from the EVM (monomorphic templates, no global state lookups, signatory-based authority), each primitive adopts the idiomatic Daml shape and documents the divergence on its page.
+## Versioning
 
-**Script-free libraries.** The shipped packages carry no `daml-script` dependency; tests and example consumers live in a separate test package. Your production DAR stays lean.
+Compatible upgrades keep the name and increment the semantic version. Breaking changes to API, types, or template packages create a sibling package with a new suffix, such as `-v2` with `V2` modules. The suffix tracks the package generation independently of the standard. Utils packages omit the suffix and increment the major version for breaking changes.
 
-## Using the Library
+## Dependency Rules
 
-Add the package(s) you need as data-dependencies of your Daml project and import the module:
+- API packages depend only on other API packages.
+- Compose components through interfaces or in your application. Only `openzeppelin-async-vault-permits-v1` depends on another component's implementation, `openzeppelin-scoped-authorization-grant-v1`.
+- Keep `daml-script` in separate test packages. Never release them.
+- Treat `.Internal` modules as private. The ledger does not enforce this convention.
 
-```daml
-import OpenZeppelin.AccessControlV1
-import OpenZeppelin.OwnableV1
-import OpenZeppelin.PausableV1
-```
+## Failure Statuses
 
-See [Get Started](/canton/get-started) for toolchain setup, and each package page for its templates, choices, and usage patterns.
+Scoped Authorization Grant, Pausable, Timelock, and Async Vault use stable IDs for structured failures. In Daml, inspect `FailureStatus.errorId`. For Ledger API errors, check `ErrorInfo.reason = DAML_FAILURE` and read `metadata.error_id`.
+
+## Application Responsibilities
+
+The packages have no contract keys. Select one canonical contract per resource. Bind authority and state to that resource. Disclose contracts to the parties that need them. Review all dependencies. Participant operators upload the DARs and vet the required package IDs.
