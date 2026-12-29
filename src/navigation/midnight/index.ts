@@ -1,6 +1,7 @@
 import { latestStable } from "content/contracts-compact/latest-versions";
 import type { NavigationNode } from "../types";
 import currentData from "./current.json";
+import zeroOneXData from "./previous-versions/0.1.x.json";
 
 const LATEST_TOKEN = "{{latest}}";
 
@@ -33,6 +34,16 @@ function resolveLatest(nodes: NavigationNode[]): NavigationNode[] {
 
 const current = resolveLatest(currentData as NavigationNode[]);
 
-const midnightNavigation: NavigationNode[] = [...current];
+const previousVersions: NavigationNode[] = [zeroOneXData as NavigationNode];
+
+const midnightNavigation: NavigationNode[] = [
+	...current,
+	{
+		type: "folder",
+		name: "Previous Versions",
+		children: previousVersions,
+		defaultOpen: true,
+	},
+];
 
 export default midnightNavigation;
