@@ -1,0 +1,1056 @@
+---
+title: Deploy a compliant token, explained
+description: "What each step of issuing a T-REX token does, why it is in that order, the code it runs and what to check afterwards. Starts from an existing TREXFactory; standing a platform up is a separate page. The long form of the Quickstart. Written against T-REX 5.0.2 and ONCHAINID 4c6d074."
+---
+
+A T-REX token is an ERC-20 that refuses transfers it is not allowed to make. Every movement passes two checks:
+
+* The **identity gate** asks whether the recipient is someone the token accepts: an identity holding a valid claim, for every topic the token requires, from an issuer the token trusts.
+* The **compliance gate** asks whether *this movement* is allowed: amounts, holder limits, who the counterparties are.
+
+The two are independent. An investor can be fully eligible and still have a transfer refused by a compliance rule. You will see exactly that at the end of this guide.
+
+<Callout>
+In a hurry? The [Quickstart](/t-rex/quickstart) runs this same sequence with one command and no explanation - about a minute once the repository is cloned. This page is the explained version of exactly that.
+</Callout>
+
+## What you'll build
+
+By the end you will have, on a local chain:
+
+* a token suite with one eligibility requirement (a KYC claim) and one compliance rule (no identity may hold more than 1,000 tokens),
+* an operator who can mint and unpause, and nothing else,
+* two eligible investors, a settled transfer, and a refused one.
+
+<Callout type="warn">
+T-REX v5 is released. This guide is pinned to tag `5.0.2` and to ONCHAINID `4c6d074`, the commit T-REX builds against. No public-network addresses have been published, so every address here is one you deploy yourself. See [Audits and versions](#before-you-deploy-for-real).
+</Callout>
+
+## What this guide uses
+
+This is a Solidity and Foundry walkthrough. Everything runs on a local chain; nothing here touches a public network.
+
+| Tool | Used for | Run with |
+|---|---|---|
+| [Foundry](https://getfoundry.sh) - `forge`, `cast`, `anvil` | Compiling, running the deployment scripts, reading the chain back | `forge 1.5.1-stable` |
+| Solidity | The deployment script itself | `0.8.30`, `via_ir = false` |
+| Anvil | The local chain, started with a raised contract size limit | bundled with Foundry |
+| `jq` | Reading addresses out of the address book in the final checks | any version |
+
+The steps are Foundry script contracts in a single file, `scripts/Quickstart.s.sol`. They hand addresses to each other through `deployments/quickstart.json`, so they run in order, and any one of them can be re-run on its own. You create that file in [Setup](#setup) below. The first contract in it, `Step1_Platform`, belongs to [Stand up a T-REX platform](/t-rex/platform); the five below are the rest.
+
+## How a T-REX token fits together
+
+```mermaid
+flowchart LR
+  W[Investor wallet] -->|transfer| T[Token]
+  T -->|gate 1: is the recipient eligible?| R[TREXRegistry]
+  T -->|gate 2: is this movement allowed?| C[ModularCompliance]
+  C --> M[Rule modules]
+  R -->|wallet → identity| F[ONCHAINID IdentityFactory]
+  R -->|reads claims| I[Investor identity]
+  AM[TREXAccessManager] -. governs .-> T
+  AM -. governs .-> R
+  AM -. governs .-> C
+```
+
+### The suite
+
+A **suite** is four contracts deployed together for one token:
+
+* **Token**: the ERC-20 surface. Runs both gates on every transfer and mint.
+* **TREXRegistry**: answers *who is this wallet, and do they qualify?* In v5 it is one contract that also holds the required claim topics and the trusted issuers. In v4 those were three separate registries.
+* **ModularCompliance**: answers *is this movement allowed?* by asking each bound rule module.
+* **TREXAccessManager**: says who may call which function on the other three. Each suite gets its own.
+
+### Identity and ONCHAINID
+
+Identity lives outside the suite, in **ONCHAINID**. An identity is a smart account that holds *claims*: signed statements such as "passed KYC", issued by parties the token trusts. One identity serves every token on the chain, so an investor is not re-verified for each asset.
+
+### The platform
+
+Under the suites sits the **platform**, deployed once per chain and shared by every token on it: the ONCHAINID `IdentityFactory`, the `TREXFactory`, and the shared implementation contracts every suite runs. It is shared by every token on the chain, so for most issuers it already exists and is somebody else's to operate. This guide assumes that. Standing one up is [**its own page**](/t-rex/platform).
+
+### Who does what
+
+| Actor | Anvil account | Does |
+|---|---|---|
+| Platform operator | 0 | Deployed the platform once and granted the issuer its roles - see [Stand up a T-REX platform](/t-rex/platform). Does nothing in this guide |
+| Issuer | 1 | Deploys the token suite and owns it; onboards investors |
+| KYC provider | 2 | Signs claims about investors |
+| Investors (Alice, Bob) | 3, 4 | Hold identities and tokens |
+| Operator | 5 | Runs the token day to day: mints, pauses, unpauses |
+
+On a real deployment these are different organizations with different keys. Keeping them separate here, even on a local chain, is what makes the role setup in step 4 make sense.
+
+## Three ways to deploy
+
+| Path | Status | Use it when |
+|---|---|---|
+| **Factory** | Available, covered below | You want full control, or are building tooling on top of T-REX |
+| **Console** | Not yet publicly available | You want to deploy and operate a token without writing code |
+| **SDK** | Not yet available | You are deploying from an application |
+
+All three call the same `TREXFactory` and end in the same on-chain state, so [Check your deployment](#check-your-deployment) works whichever path you took.
+
+## Setup
+
+Clone the T-REX repository and build it. The repo pins no Foundry version; CI tracks `stable` - the versions this guide was run with are in the table above.
+
+```bash
+git clone https://github.com/T-REX-Network/T-REX.git
+cd T-REX && git checkout 5.0.2
+forge soldeer install
+forge build contracts
+mkdir -p deployments
+```
+
+<Callout>
+`deployments/` is gitignored, so a fresh clone does not have it. The steps below write their address
+book there, and `vm.writeJson` will not create a missing directory: without that `mkdir`, a step
+deploys everything and then reverts with `failed to open file ".../deployments/quickstart.json"`.
+</Callout>
+
+Then create `scripts/Quickstart.s.sol` with the contents below. It holds one Foundry script per step, and the steps pass addresses to each other through `deployments/quickstart.json`. Each step below shows the part of the file that matters.
+
+<details>
+<summary>scripts/Quickstart.s.sol (full file)</summary>
+
+```solidity title="scripts/Quickstart.s.sol"
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity 0.8.30;
+
+// Quickstart: deploy a compliant token through the TREXFactory.
+// Each step is its own script contract, run in order against `anvil --code-size-limit 60000`:
+//
+//   forge script scripts/Quickstart.s.sol:Step1_Platform     --rpc-url http://127.0.0.1:8545 --broadcast --code-size-limit 60000
+//   forge script scripts/Quickstart.s.sol:Step2_ClaimIssuer  --rpc-url http://127.0.0.1:8545 --broadcast --code-size-limit 60000
+//   forge script scripts/Quickstart.s.sol:Step3_Suite        --rpc-url http://127.0.0.1:8545 --broadcast --code-size-limit 60000
+//   forge script scripts/Quickstart.s.sol:Step4_Roles        --rpc-url http://127.0.0.1:8545 --broadcast --code-size-limit 60000
+//   forge script scripts/Quickstart.s.sol:Step5_Investors    --rpc-url http://127.0.0.1:8545 --broadcast --code-size-limit 60000
+//   forge script scripts/Quickstart.s.sol:Step6_Issue        --rpc-url http://127.0.0.1:8545 --broadcast --code-size-limit 60000
+//
+// Steps hand addresses to each other through deployments/quickstart.json.
+
+import { Script, console } from "@forge-std/Script.sol";
+
+import { IIdentity, Identity } from "@onchain-id/solidity/contracts/Identity.sol";
+import { IdentityFactory } from "@onchain-id/solidity/contracts/factory/IdentityFactory.sol";
+import { IClaimIssuer } from "@onchain-id/solidity/contracts/interface/IClaimIssuer.sol";
+import { IERC734 } from "@onchain-id/solidity/contracts/interface/IERC734.sol";
+import { IERC735 } from "@onchain-id/solidity/contracts/interface/IERC735.sol";
+import { IKeyExecutor } from "@onchain-id/solidity/contracts/interface/IKeyExecutor.sol";
+import { IdentityTypes } from "@onchain-id/solidity/contracts/libraries/IdentityTypes.sol";
+import { KeyPurposes } from "@onchain-id/solidity/contracts/libraries/KeyPurposes.sol";
+import { KeyTypes } from "@onchain-id/solidity/contracts/libraries/KeyTypes.sol";
+import { KeyApprovalModule } from "@onchain-id/solidity/contracts/modules/executors/KeyApprovalModule.sol";
+import { ERC734Validator } from "@onchain-id/solidity/contracts/modules/validators/ERC734Validator.sol";
+import { ReputationRegistry } from "@onchain-id/solidity/contracts/reputation/ReputationRegistry.sol";
+import { Structs } from "@onchain-id/solidity/contracts/storage/Structs.sol";
+
+import { AccessManager } from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {
+    MODULE_TYPE_EXECUTOR,
+    MODULE_TYPE_FALLBACK,
+    MODULE_TYPE_VALIDATOR
+} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+
+import { ModularCompliance } from "contracts/compliance/modular/ModularCompliance.sol";
+import { MaxBalancePerIdentityModule } from "contracts/compliance/modular/modules/MaxBalancePerIdentityModule.sol";
+import { ModuleProxy } from "contracts/compliance/modular/modules/ModuleProxy.sol";
+import { ITREXFactory, TREXFactory } from "contracts/factory/TREXFactory.sol";
+import { TrustedGatewayRegistry } from "contracts/interop/TrustedGatewayRegistry.sol";
+import { AccessManagerSetupLib } from "contracts/libraries/AccessManagerSetupLib.sol";
+import { RolesLib } from "contracts/libraries/RolesLib.sol";
+import { VersionLib } from "contracts/libraries/VersionLib.sol";
+import {
+    ITREXImplementationAuthority,
+    TREXImplementationAuthority
+} from "contracts/proxy/beacon/TREXImplementationAuthority.sol";
+import { IdentityRegistryStorage } from "contracts/registry/implementation/IdentityRegistryStorage.sol";
+import { TREXRegistry } from "contracts/registry/implementation/TREXRegistry.sol";
+import { Token } from "contracts/token/Token.sol";
+import { TREXAccessManager } from "contracts/utils/TREXAccessManager.sol";
+import { UtilityChecker } from "contracts/utils/UtilityChecker.sol";
+import { UtilityCheckerProxy } from "contracts/utils/UtilityCheckerProxy.sol";
+
+/// Shared actors, constants and the address book every step reads and writes.
+abstract contract QuickstartBase is Script {
+
+    // Anvil's default accounts 0-5. Local only: never reuse these keys anywhere else.
+    uint256 internal constant PLATFORM_KEY = 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80;
+    uint256 internal constant ISSUER_KEY = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
+    uint256 internal constant KYC_SIGNER_KEY = 0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a;
+    uint256 internal constant ALICE_KEY = 0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6;
+    uint256 internal constant BOB_KEY = 0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a;
+    uint256 internal constant OPERATOR_KEY = 0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba;
+
+    // Platform roles. TOKEN_ISSUER and IDENTITY_ISSUER are names this platform chooses: T-REX hashes any
+    // name into a platform role id, so they need no release. ASSET_DEPLOYER is one of T-REX's own.
+    uint64 internal constant ADMIN_ROLE = 0;
+    uint64 internal TOKEN_ISSUER = RolesLib.platform(bytes32("TOKEN_ISSUER"));
+    uint64 internal IDENTITY_ISSUER = RolesLib.platform(bytes32("IDENTITY_ISSUER"));
+
+    // The one fact this token requires every holder to prove. A topic is just a number the issuer picks.
+    uint256 internal constant KYC_TOPIC = uint256(keccak256("KYC"));
+
+    string internal constant SALT = "DOCS-1";
+    string internal constant BOOK = "deployments/quickstart.json";
+
+    function _save(string memory key, address value) internal {
+        string memory json = vm.exists(BOOK) ? vm.readFile(BOOK) : "{}";
+        // Rewrite the whole book with the new key added, so each step only appends.
+        string[] memory keys = vm.parseJsonKeys(json, "$");
+        string memory obj = "book";
+        for (uint256 i; i < keys.length; i++) {
+            vm.serializeAddress(obj, keys[i], vm.parseJsonAddress(json, string.concat(".", keys[i])));
+        }
+        vm.writeJson(vm.serializeAddress(obj, key, value), BOOK);
+    }
+
+    function _load(string memory key) internal view returns (address) {
+        return vm.parseJsonAddress(vm.readFile(BOOK), string.concat(".", key));
+    }
+
+    function _ecdsaKey(address account, uint256 purpose) internal pure returns (Structs.KeyParam memory) {
+        return Structs.KeyParam({
+            keyHash: keccak256(abi.encodePacked(account)),
+            purpose: purpose,
+            keyType: KeyTypes.ECDSA,
+            signerData: abi.encodePacked(account),
+            clientData: ""
+        });
+    }
+
+}
+
+/// Step 1: the platform. Once per chain, by whoever runs it. Skip this if you join an existing deployment.
+contract Step1_Platform is QuickstartBase {
+
+    function run() external {
+        address platform = vm.addr(PLATFORM_KEY);
+        address issuer = vm.addr(ISSUER_KEY);
+        vm.startBroadcast(PLATFORM_KEY);
+
+        // One AccessManager governs the platform: the identity factory, the TREX factory and its upgrades.
+        AccessManager accessManager = new AccessManager(platform);
+
+        // --- ONCHAINID: the identity layer every token on this chain shares ---
+        IdentityFactory idFactory = new IdentityFactory(address(accessManager));
+        KeyApprovalModule keyApproval = new KeyApprovalModule();
+        ReputationRegistry reputation = new ReputationRegistry(address(accessManager), address(idFactory));
+        ERC734Validator validator = new ERC734Validator(address(idFactory), address(reputation));
+        idFactory.initializeBeacon(address(new Identity(address(validator), address(idFactory))));
+
+        // Who may create which kind of identity. (type, role, selfDeployable, singleBinding)
+        Structs.ModuleInstall[] memory modules = _identityModules(address(keyApproval), address(validator));
+        idFactory.setIdentityTypePolicy(IdentityTypes.INDIVIDUAL, IDENTITY_ISSUER, false, false);
+        idFactory.setIdentityTypePolicy(IdentityTypes.CLAIM_ISSUER, IDENTITY_ISSUER, false, false);
+        idFactory.setIdentityTypeModules(IdentityTypes.INDIVIDUAL, modules);
+        idFactory.setIdentityTypeModules(IdentityTypes.CLAIM_ISSUER, modules);
+        idFactory.setIdentityTypeModules(IdentityTypes.ASSET, modules);
+
+        // --- T-REX: one implementation of each suite contract, and the factory that clones them ---
+        ITREXImplementationAuthority.SuiteImplementations memory impls =
+            ITREXImplementationAuthority.SuiteImplementations({
+                tokenImplementation: address(new Token()),
+                trexRegistryImplementation: address(new TREXRegistry(address(idFactory))),
+                irsImplementation: address(new IdentityRegistryStorage()),
+                mcImplementation: address(new ModularCompliance()),
+                accessManagerImplementation: address(new TREXAccessManager())
+            });
+        // From 5.0.2 the three network singletons take no constructor arguments. Deploy each
+        // implementation, then an ERC1967Proxy that calls `initialize` in the same transaction.
+        // Every address handed on afterwards is the proxy's.
+        TREXImplementationAuthority authority = TREXImplementationAuthority(
+            address(
+                new ERC1967Proxy(
+                    address(new TREXImplementationAuthority()),
+                    abi.encodeCall(
+                        TREXImplementationAuthority.initialize,
+                        (address(accessManager), VersionLib.pack(5, 0, 0), impls)
+                    )
+                )
+            )
+        );
+        TrustedGatewayRegistry gateways = TrustedGatewayRegistry(
+            address(
+                new ERC1967Proxy(
+                    address(new TrustedGatewayRegistry()),
+                    abi.encodeCall(TrustedGatewayRegistry.initialize, (address(accessManager)))
+                )
+            )
+        );
+        TREXFactory factory = TREXFactory(
+            address(
+                new ERC1967Proxy(
+                    address(new TREXFactory()),
+                    abi.encodeCall(
+                        TREXFactory.initialize,
+                        (address(authority), address(idFactory), address(gateways), address(accessManager))
+                    )
+                )
+            )
+        );
+
+        // Map every platform function to the role that owns it.
+        AccessManagerSetupLib.setupTREXImplementationAuthorityRoles(accessManager, address(authority));
+        AccessManagerSetupLib.setupTrustedGatewayRegistryRoles(accessManager, address(gateways));
+        AccessManagerSetupLib.setupTREXFactoryRoles(
+            accessManager,
+            address(factory),
+            TOKEN_ISSUER, // may call deployTREXSuite
+            RolesLib.platform(RolesLib.PlatformRole.VERSION_MANAGER),
+            RolesLib.platform(RolesLib.PlatformRole.INTEROP_MANAGER),
+            RolesLib.platform(RolesLib.PlatformRole.OWNER)
+        );
+        // Lets the factory mint each new token its own ONCHAINID (ASSET type, ASSET_DEPLOYER role).
+        AccessManagerSetupLib.setupIdentityFactoryPolicy(accessManager, idFactory, address(factory));
+
+        // The issuer may deploy suites and onboard identities.
+        accessManager.grantRole(TOKEN_ISSUER, issuer, 0);
+        accessManager.grantRole(IDENTITY_ISSUER, issuer, 0);
+
+        // --- Shared services: a compliance rule any suite can bind, and the pre-flight checker ---
+        MaxBalancePerIdentityModule maxBalance = MaxBalancePerIdentityModule(
+            address(
+                new ModuleProxy(
+                    address(new MaxBalancePerIdentityModule()),
+                    abi.encodeCall(MaxBalancePerIdentityModule.initialize, (address(accessManager)))
+                )
+            )
+        );
+        UtilityChecker checker = UtilityChecker(
+            address(
+                new UtilityCheckerProxy(address(new UtilityChecker()), abi.encodeCall(UtilityChecker.initialize, ()))
+            )
+        );
+
+        vm.stopBroadcast();
+
+        _save("accessManager", address(accessManager));
+        _save("identityFactory", address(idFactory));
+        _save("validator", address(validator));
+        _save("trexFactory", address(factory));
+        _save("maxBalanceModule", address(maxBalance));
+        _save("utilityChecker", address(checker));
+        console.log("TREXFactory:", address(factory));
+    }
+
+    /// The module bundle that gives a new identity its keys, claims and execution surface. It is the same
+    /// bundle ONCHAINID's own deployment script registers for every identity type.
+    function _identityModules(address keyApproval, address validator)
+        internal
+        pure
+        returns (Structs.ModuleInstall[] memory m)
+    {
+        m = new Structs.ModuleInstall[](19);
+        m[0] = Structs.ModuleInstall(MODULE_TYPE_VALIDATOR, validator, "", 0);
+        m[1] = Structs.ModuleInstall(MODULE_TYPE_EXECUTOR, keyApproval, "", KeyPurposes.MANAGEMENT);
+        m[2] = _fallback(keyApproval, IKeyExecutor.execute.selector);
+        m[3] = _fallback(keyApproval, IKeyExecutor.approve.selector);
+        m[4] = _fallback(keyApproval, IKeyExecutor.getCurrentNonce.selector);
+        m[5] = Structs.ModuleInstall(MODULE_TYPE_EXECUTOR, validator, "", 0);
+        m[6] = _fallback(validator, IERC735.addClaim.selector);
+        m[7] = _fallback(validator, IERC735.removeClaim.selector);
+        m[8] = _fallback(validator, IERC735.getClaim.selector);
+        m[9] = _fallback(validator, IERC735.getClaimIdsByTopic.selector);
+        m[10] = _fallback(validator, IIdentity.isClaimValid.selector);
+        m[11] = _fallback(validator, IIdentity.getClaimHash.selector);
+        m[12] = _fallback(validator, IClaimIssuer.revokeClaimByDigest.selector);
+        m[13] = _fallback(validator, IClaimIssuer.isDigestRevoked.selector);
+        m[14] = _fallback(validator, IClaimIssuer.addClaimTo.selector);
+        m[15] = _fallback(validator, IERC734.keyHasPurpose.selector);
+        m[16] = _fallback(validator, IERC734.getKey.selector);
+        m[17] = _fallback(validator, IERC734.getKeyPurposes.selector);
+        m[18] = _fallback(validator, IERC734.getKeysByPurpose.selector);
+    }
+
+    function _fallback(address module, bytes4 selector) private pure returns (Structs.ModuleInstall memory) {
+        return Structs.ModuleInstall(MODULE_TYPE_FALLBACK, module, abi.encodePacked(selector), 0);
+    }
+
+}
+
+/// Step 2: the party whose claims the token will trust. Here, a KYC provider.
+contract Step2_ClaimIssuer is QuickstartBase {
+
+    function run() external {
+        IdentityFactory idFactory = IdentityFactory(_load("identityFactory"));
+        address kycSigner = vm.addr(KYC_SIGNER_KEY);
+
+        // The provider's identity holds its signing key under CLAIM_SIGNER: claims signed by that key
+        // are claims from this issuer.
+        Structs.KeyParam[] memory keys = new Structs.KeyParam[](2);
+        keys[0] = _ecdsaKey(kycSigner, KeyPurposes.MANAGEMENT);
+        keys[1] = _ecdsaKey(kycSigner, KeyPurposes.CLAIM_SIGNER);
+
+        vm.startBroadcast(ISSUER_KEY);
+        address kycIssuer = idFactory.createIdentityFor(kycSigner, IdentityTypes.CLAIM_ISSUER, "kyc-provider", keys);
+        vm.stopBroadcast();
+
+        _save("kycIssuer", kycIssuer);
+        console.log("KYC claim issuer:", kycIssuer);
+    }
+
+}
+
+/// Step 3: the token suite, in one call.
+contract Step3_Suite is QuickstartBase {
+
+    function run() external {
+        TREXFactory factory = TREXFactory(_load("trexFactory"));
+        address maxBalance = _load("maxBalanceModule");
+
+        // Compliance: one rule, no identity may hold more than 1,000 tokens.
+        address[] memory modules = new address[](1);
+        modules[0] = maxBalance;
+        bytes[] memory settings = new bytes[](1);
+        settings[0] = abi.encodeCall(MaxBalancePerIdentityModule.setMaxBalance, (1000));
+
+        // Eligibility: holders need a KYC claim, and only the KYC provider may issue it.
+        uint256[] memory topics = new uint256[](1);
+        topics[0] = KYC_TOPIC;
+        address[] memory issuers = new address[](1);
+        issuers[0] = _load("kycIssuer");
+        uint256[][] memory issuerTopics = new uint256[][](1);
+        issuerTopics[0] = topics;
+
+        vm.startBroadcast(ISSUER_KEY);
+        factory.deployTREXSuite(
+            SALT,
+            ITREXFactory.TokenDetails({
+                name: "Docs Token",
+                symbol: "DOCS",
+                decimals: 0,
+                irs: address(0), // deploy a fresh identity storage
+                ONCHAINID: address(0), // mint the token its own identity
+                complianceModules: modules,
+                complianceSettings: settings,
+                accessManager: address(0), // deploy and commission a manager for this suite
+                accessManagerAdmin: vm.addr(ISSUER_KEY) // and hand it to the issuer
+            }),
+            ITREXFactory.ClaimDetails({ claimTopics: topics, issuers: issuers, issuerClaims: issuerTopics })
+        );
+        vm.stopBroadcast();
+
+        Token token = Token(factory.getToken(SALT));
+        _save("token", address(token));
+        _save("suiteAccessManager", token.authority());
+        console.log("Token:", address(token));
+        console.log("Suite AccessManager:", token.authority());
+        console.log("TREXRegistry:", address(token.identityRegistry()));
+        console.log("ModularCompliance:", address(token.compliance()));
+    }
+
+}
+
+/// Step 4: decide who operates the token.
+contract Step4_Roles is QuickstartBase {
+
+    function run() external {
+        address token = _load("token");
+        TREXAccessManager suiteManager = TREXAccessManager(_load("suiteAccessManager"));
+        uint32 domain = suiteManager.domainOf(token);
+        address issuer = vm.addr(ISSUER_KEY);
+        address operator = vm.addr(OPERATOR_KEY);
+
+        vm.startBroadcast(ISSUER_KEY);
+        // ADMIN_ROLE administers the giver roles, not the operational ones. Take AGENT_ADMIN first...
+        suiteManager.grantRole(RolesLib.forDomain(domain, RolesLib.Role.AGENT_ADMIN), issuer, 0);
+        // ...then hand the operator exactly what it needs: mint, and pause/unpause.
+        suiteManager.grantRole(RolesLib.forDomain(domain, RolesLib.Role.AGENT_MINTER), operator, 0);
+        suiteManager.grantRole(RolesLib.forDomain(domain, RolesLib.Role.AGENT_PAUSER), operator, 0);
+        vm.stopBroadcast();
+    }
+
+}
+
+/// Step 5: make two investors eligible.
+contract Step5_Investors is QuickstartBase {
+
+    function run() external {
+        _onboard(ALICE_KEY, "alice");
+        _onboard(BOB_KEY, "bob");
+    }
+
+    function _onboard(uint256 investorKey, string memory salt) internal {
+        IdentityFactory idFactory = IdentityFactory(_load("identityFactory"));
+        address investor = vm.addr(investorKey);
+
+        // 1. The issuer creates the investor's identity. The investor's wallet is its only MANAGEMENT key,
+        //    and the identity factory links that wallet to it.
+        Structs.KeyParam[] memory keys = new Structs.KeyParam[](1);
+        keys[0] = _ecdsaKey(investor, KeyPurposes.MANAGEMENT);
+        vm.broadcast(ISSUER_KEY);
+        IIdentity identity = IIdentity(idFactory.createIdentityFor(investor, IdentityTypes.INDIVIDUAL, salt, keys));
+
+        // 2. The KYC provider signs a claim about that identity (off-chain).
+        string memory uri = string.concat("https://kyc.example/", salt);
+        (Structs.ClaimData memory data, bytes memory signature) = _signKycClaim(address(identity), uri);
+
+        // 3. The investor adds the signed claim to their own identity.
+        vm.broadcast(investorKey);
+        identity.addClaim(KYC_TOPIC, 1, _load("kycIssuer"), signature, data, uri);
+
+        _save(string.concat(salt, "Identity"), address(identity));
+    }
+
+    /// The KYC provider signs the EIP-712 digest its own identity computes for this claim, and wraps the
+    /// signature in an ERC-7913 envelope: abi.encode(signer, signature).
+    function _signKycClaim(address subject, string memory uri)
+        internal
+        view
+        returns (Structs.ClaimData memory data, bytes memory signature)
+    {
+        data = Structs.ClaimData({
+            issuedAt: block.timestamp,
+            validUntil: 0, // never expires
+            metadataHash: ERC734Validator(_load("validator")).getMetadataHash(1, uri), // binds scheme 1 + uri
+            payload: ""
+        });
+        bytes32 digest = IIdentity(_load("kycIssuer")).getClaimHash(subject, KYC_TOPIC, data);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(KYC_SIGNER_KEY, digest);
+        signature = abi.encode(abi.encodePacked(vm.addr(KYC_SIGNER_KEY)), abi.encodePacked(r, s, v));
+    }
+
+}
+
+/// Step 6: mint, unpause, transfer, and see both gates answer.
+contract Step6_Issue is QuickstartBase {
+
+    function run() external {
+        Token token = Token(_load("token"));
+        UtilityChecker checker = UtilityChecker(_load("utilityChecker"));
+        address alice = vm.addr(ALICE_KEY);
+        address bob = vm.addr(BOB_KEY);
+
+        vm.startBroadcast(OPERATOR_KEY);
+        token.mint(alice, 1000); // minting works while paused
+        token.unpause(); // a new suite starts paused
+        vm.stopBroadcast();
+
+        vm.broadcast(ALICE_KEY);
+        token.transfer(bob, 100);
+
+        // Gate 2 in action: top bob up to the 1,000 cap, then ask before sending one more.
+        vm.broadcast(OPERATOR_KEY);
+        token.mint(bob, 900);
+
+        (bool unfrozen, bool eligible, bool compliant) = checker.getTransferStatus(address(token), alice, bob, 1);
+        console.log("alice -> bob, 1 more: unfrozen", unfrozen);
+        console.log("                     eligible", eligible);
+        console.log("                     compliant", compliant);
+    }
+
+}
+```
+
+</details>
+
+In a second terminal, start a local chain:
+
+```bash
+anvil --code-size-limit 60000
+```
+
+<Callout type="warn">
+**The raised code-size limit is required on Anvil.** ONCHAINID's `IdentityFactory` is 25,141 bytes when compiled under T-REX's profile, above the 24,576-byte EIP-170 limit. Start Anvil without it and the factory's deployment reverts on-chain with `CreateContractSizeLimit` — visible only in Anvil's log, while `forge script` appears to hang.
+
+Passing `--code-size-limit 60000` to `forge script` as well keeps its local simulation consistent with the node. Without it, forge prints ``Error: `Unknown1` is above the contract size limit (25141 > 24576)`` and **carries on anyway** — on `forge 1.5.1-stable` the run still completes. Treat that line as a warning, not the failure.
+
+This is a local convenience only. ONCHAINID's own build uses `via_ir = true`, which brings the factory under the limit. **On a real network, deploy ONCHAINID from its own build.**
+</Callout>
+
+Every step runs the same way. Set this once:
+
+```bash
+export RPC=http://127.0.0.1:8545
+step() { forge script --rpc-url $RPC --broadcast --code-size-limit 60000 "$@"; }
+```
+
+`step` is a shell function rather than an alias on purpose: an alias is only expanded by an interactive shell, so the commands below would fail if you put them in a `.sh` file. The function works either way.
+
+## What you need before you start
+
+This guide starts from a **platform that already exists** on your chain: a `TREXFactory`, an ONCHAINID `IdentityFactory`, and a role that lets you call `deployTREXSuite`.
+
+That is the normal case. The three network singletons are, in T-REX's own words, "deployed once per network and shared by every suite" - so **standing up a platform is not part of issuing a token**. You do not deploy your own rails any more than you would deploy your own ERC-20 registry. You are handed two addresses and a role.
+
+| Where your factory comes from | What you need |
+|---|---|
+| **An existing platform on your chain** | The `TREXFactory` and `IdentityFactory` addresses, the suite-deployer role, and either the identity-creator role or someone who holds it. No platform addresses have been published on any public network, verified against the `5.0.2` README |
+| **Yourself, locally** - what you do today, and what you keep doing for development | Run [**Stand up a T-REX platform**](/t-rex/platform) first. One script contract, about a minute |
+| **Your own platform, on a chain T-REX has not reached** | The same page, run for real. Expect to own upgrades and role custody from then on |
+
+<Callout>
+**Until platform addresses are published, every reader is in row two.** Run [**Stand up a T-REX platform**](/t-rex/platform) now, then come back. It uses the same repository, the same script file and the same `step` helper set up above, and it writes the addresses this guide reads into `deployments/quickstart.json`.
+
+When a published platform arrives, nothing in this guide changes except where those two addresses come from. That is the point of keeping it a separate page.
+
+That is also why the steps below start at **2**. The step numbers match the script contract names - `Step1_Platform` lives on the platform page, `Step2_ClaimIssuer` onward lives here - so a step number always names the contract that runs it.
+</Callout>
+
+The rest of this guide is the issuer's work: choose who verifies investors, deploy the suite, decide who operates it, onboard investors, and move tokens.
+
+## Step 2: Choose who you trust to verify investors
+
+A token never verifies anyone itself. It trusts **claim issuers**, and accepts a claim only if it was signed by an issuer the token lists, for a topic the issuer is trusted for.
+
+A claim issuer is itself an ONCHAINID identity, of type `CLAIM_ISSUER`. Its signing key is registered on it with the `CLAIM_SIGNER` purpose. A claim counts as "from this issuer" when that key signed it.
+
+```solidity title="Step2_ClaimIssuer"
+// The provider's identity holds its signing key under CLAIM_SIGNER: claims signed by that key
+// are claims from this issuer.
+Structs.KeyParam[] memory keys = new Structs.KeyParam[](2);
+keys[0] = _ecdsaKey(kycSigner, KeyPurposes.MANAGEMENT);
+keys[1] = _ecdsaKey(kycSigner, KeyPurposes.CLAIM_SIGNER);
+
+vm.startBroadcast(ISSUER_KEY);
+address kycIssuer = idFactory.createIdentityFor(kycSigner, IdentityTypes.CLAIM_ISSUER, "kyc-provider", keys);
+```
+
+The fact investors must prove is a **claim topic**, which is just a number. The meaning ("passed KYC") is an agreement between the token issuer and the claim issuer. This guide uses `uint256(keccak256("KYC"))`.
+
+```bash
+step scripts/Quickstart.s.sol:Step2_ClaimIssuer
+```
+
+<details>
+<summary>Choosing topics and issuers</summary>
+
+* **Limits at deployment:** at most 5 required claim topics and 5 trusted issuers (`MaxClaimTopicsReached(5)`, `MaxClaimIssuersReached(5)`). A trusted issuer must be a contract (`TrustedIssuerHasNoCode`) and may appear only once.
+* **Several topics are ANDed.** An investor must hold a valid claim for *every* required topic.
+* **Several issuers per topic are ORed.** Any trusted issuer for a topic will do.
+* **Different requirements per identity type:** `addClaimTopicForIdentityType(type, topic)` on the registry replaces the default topic list for that type. For example, corporate investors can be asked for different proofs than individuals. The type comes from the IdentityFactory's record, not from the identity, so an identity cannot lie about it.
+* **Changing them later:** `addTrustedIssuer`, `addClaimTopic` and their removals are gated by the suite's `OWNER` role. Nobody holds it after deployment. See [step 4](#step-4-decide-who-operates-the-token).
+
+</details>
+
+## Step 3: Deploy the token suite
+
+One call deploys the token, registry, identity storage, compliance and access manager. It wires them together, binds the compliance rules, commissions every role and hands you the keys.
+
+```solidity title="Step3_Suite"
+// Compliance: one rule, no identity may hold more than 1,000 tokens.
+address[] memory modules = new address[](1);
+modules[0] = maxBalance;
+bytes[] memory settings = new bytes[](1);
+settings[0] = abi.encodeCall(MaxBalancePerIdentityModule.setMaxBalance, (1000));
+
+// Eligibility: holders need a KYC claim, and only the KYC provider may issue it.
+uint256[] memory topics = new uint256[](1);
+topics[0] = KYC_TOPIC;
+address[] memory issuers = new address[](1);
+issuers[0] = _load("kycIssuer");
+uint256[][] memory issuerTopics = new uint256[][](1);
+issuerTopics[0] = topics;
+
+vm.startBroadcast(ISSUER_KEY);
+factory.deployTREXSuite(
+    SALT,
+    ITREXFactory.TokenDetails({
+        name: "Docs Token",
+        symbol: "DOCS",
+        decimals: 0,
+        irs: address(0), // deploy a fresh identity storage
+        ONCHAINID: address(0), // mint the token its own identity
+        complianceModules: modules,
+        complianceSettings: settings,
+        accessManager: address(0), // deploy and commission a manager for this suite
+        accessManagerAdmin: vm.addr(ISSUER_KEY) // and hand it to the issuer
+    }),
+    ITREXFactory.ClaimDetails({ claimTopics: topics, issuers: issuers, issuerClaims: issuerTopics })
+);
+```
+
+```bash
+step scripts/Quickstart.s.sol:Step3_Suite
+```
+
+The script logs the four addresses. Afterwards you can find a suite from its salt alone: `factory.getToken("DOCS-1")` returns the token, and `identityRegistry()`, `compliance()` and `authority()` on the token return the rest.
+
+<Callout type="warn">
+**Pass `accessManager: address(0)`.** The factory then deploys a manager for this suite, maps every function of the suite to the role that may call it, grants the suite's contracts the roles they need, hands `ADMIN_ROLE` to `accessManagerAdmin`, and **renounces its own admin**.
+
+Supply your own manager and none of that happens. The suite deploys inert, and nothing works until it is commissioned with `AccessManagerSetupLib.commissionSuite`, an `internal` library function you can only reach from a contract or script that links the library, not from a plain transaction.
+</Callout>
+
+<Callout>
+**Compliance settings line up with modules by index.** `complianceSettings[i]` is called on `complianceModules[i]`. Modules that need no settings go at the end. `MaxBalancePerIdentityModule` treats an unset cap as zero, so **bound without its setting, it refuses every mint and transfer to anyone**.
+</Callout>
+
+<details>
+<summary>Every deployment parameter</summary>
+
+**`salt`** (string): names the suite. All five contracts are deployed with CREATE3, so their addresses depend only on the factory's address, the salt and the contract type. Deploy the factory at the same address on another chain and the same salt gives the same addresses there. A salt can be used once per factory (`TokenAlreadyDeployed`).
+
+**`TokenDetails`**
+
+| Field | This guide | Meaning |
+|---|---|---|
+| `name`, `symbol` | `"Docs Token"`, `"DOCS"` | ERC-20 metadata. Changeable later by `TOKEN_MANAGER`. |
+| `decimals` | `0` | 0 to 18 (`DecimalsOutOfRange`). Fixed at deployment. Securities are often whole units. |
+| `irs` | `address(0)` | Identity storage. Zero deploys a fresh one. An existing one lets several tokens share investor bindings, but it must already be governed by this suite's manager (`StorageAuthorityMismatch`). |
+| `ONCHAINID` | `address(0)` | The token's own identity. Zero has the factory create one (type `ASSET`, needs the platform's [`setupIdentityFactoryPolicy`](/t-rex/platform)). To supply one, bind it to the token's predicted address in the IdentityFactory first and be one of its management keys. Otherwise the deployment reverts with `TokenIdentityNotBound`. |
+| `complianceModules` | `[maxBalance]` | Rule modules to bind. At most 25 per compliance (`MaxModulesReached(25)`). |
+| `complianceSettings` | `[setMaxBalance(1000)]` | Calls made on the module at the same index. Must not be longer than `complianceModules`. |
+| `accessManager` | `address(0)` | See the callout above. |
+| `accessManagerAdmin` | the issuer | Receives `ADMIN_ROLE` on the new manager. Required when `accessManager` is zero, and may not be the factory or one of the suite's own contracts. |
+
+**`ClaimDetails`**
+
+| Field | Meaning |
+|---|---|
+| `claimTopics` | Topics every holder must prove. At most 5. |
+| `issuers` | Trusted claim issuers. At most 5, each a contract, no duplicates. |
+| `issuerClaims` | `issuerClaims[i]` lists the topics `issuers[i]` is trusted for. |
+
+</details>
+
+<details>
+<summary>Isolated suites: opting out of shared upgrades</summary>
+
+Suites from `deployTREXSuite` follow the platform's implementation authority: when the platform's `VERSION_MANAGER` publishes a new version, every such suite runs it. `deployTREXSuiteIsolated` takes the same arguments but gives the suite its own beacons, so it upgrades only when its own access manager says so. `irs` must then be zero (`IsolatedSuiteCannotReuseIRS`).
+
+</details>
+
+## Step 4: Decide who operates the token
+
+Step 3 already mapped every function to a role. What is left is deciding who holds which role. T-REX splits the old all-powerful "agent" into one role per action, so you can give each operator exactly what it needs. Here the operator gets `AGENT_MINTER` and `AGENT_PAUSER`. It can mint, pause and unpause, but it cannot burn, freeze or force a transfer.
+
+```solidity title="Step4_Roles"
+uint32 domain = suiteManager.domainOf(token);
+
+vm.startBroadcast(ISSUER_KEY);
+// ADMIN_ROLE administers the giver roles, not the operational ones. Take AGENT_ADMIN first...
+suiteManager.grantRole(RolesLib.forDomain(domain, RolesLib.Role.AGENT_ADMIN), issuer, 0);
+// ...then hand the operator exactly what it needs: mint, and pause/unpause.
+suiteManager.grantRole(RolesLib.forDomain(domain, RolesLib.Role.AGENT_MINTER), operator, 0);
+suiteManager.grantRole(RolesLib.forDomain(domain, RolesLib.Role.AGENT_PAUSER), operator, 0);
+```
+
+```bash
+step scripts/Quickstart.s.sol:Step4_Roles
+```
+
+<Callout type="warn">
+**`ADMIN_ROLE` cannot grant operational roles directly.** The agent roles are administered by `AGENT_ADMIN`, and the configuration roles by `SUITE_ADMIN`. The admin grants itself the giver role first. Skip that and `grantRole` reverts with `AccessManagerUnauthorizedAccount`.
+
+`ADMIN_ROLE` cannot mint either: the admin gets `AccessManagedUnauthorized` until it holds `AGENT_MINTER` itself. Neither can the umbrella `AGENT` role, which gates registry writes and cross-chain instructions, not minting.
+</Callout>
+
+**Role ids are per suite.** A suite role id packs the suite's *domain* with the role, so `AGENT_MINTER` of one token is a different id from `AGENT_MINTER` of another. Always build it with `RolesLib.forDomain(domainOf(token), role)`.
+
+<details>
+<summary>Every suite role and what it gates</summary>
+
+| Role | Administered by | Gates |
+|---|---|---|
+| `AGENT_MINTER` | `AGENT_ADMIN` | `mint`, `batchMint` |
+| `AGENT_BURNER` | `AGENT_ADMIN` | `burn`, `batchBurn` |
+| `AGENT_PAUSER` | `AGENT_ADMIN` | `pause`, `unpause` |
+| `AGENT_PARTIAL_FREEZER` | `AGENT_ADMIN` | `freezePartialTokens`, `unfreezePartialTokens` and their batches |
+| `AGENT_ADDRESS_FREEZER` | `AGENT_ADMIN` | `setAddressFrozen`, `batchSetAddressFrozen` |
+| `AGENT_FORCED_TRANSFER` | `AGENT_ADMIN` | `forcedTransfer`, `batchForcedTransfer` |
+| `AGENT_RECOVERY_ADDRESS` | `AGENT_ADMIN` | `recoveryAddress` (moving a lost wallet's tokens) |
+| `AGENT` | `AGENT_ADMIN` | Registry writes (`registerIdentity`, `updateIdentity`, `deleteIdentity` and batch), cross-chain instructions, `requestTransferValidation`. The token itself holds it. |
+| `TOKEN_MANAGER` | `SUITE_ADMIN` | `setName`, `setSymbol` |
+| `IDENTITY_MANAGER` | `SUITE_ADMIN` | `setOnchainID`, `setIdentityRegistry`, `setCompliance`, cross-chain routes and peers |
+| `COMPLIANCE_MANAGER` | `SUITE_ADMIN` | Validation windows, `setIssuancePaused` |
+| `OWNER` | `ADMIN_ROLE` | Trusted issuers, claim topics, binding and removing compliance modules, the eligibility kill switch |
+| `IRS_BINDER`, `VALIDATION_KEEPER` | `AGENT_ADMIN` | Binding a registry to a storage; clearing expired cross-chain validations |
+| `IRS_WRITER` | `ADMIN_ROLE` | Writing identity storage. Held by the registry, never a person. |
+
+**Nobody holds `OWNER` after deployment.** Grant it (the admin can) before you need to change trusted issuers, claim topics or compliance modules.
+
+**Execution delays.** The last argument of `grantRole` is a delay in seconds. With a delay, the holder must schedule each call and wait before executing it. This guide uses 0 throughout. For powerful roles on a real network, a delay gives you time to notice and cancel a call you did not expect.
+
+</details>
+
+## Step 5: Make investors eligible
+
+Eligibility comes down to one thing: **the investor's identity carries a valid claim, for a topic the token requires, from an issuer the token trusts.** Getting there takes three moves by three parties.
+
+```solidity title="Step5_Investors"
+// 1. The issuer creates the investor's identity. The investor's wallet is its only MANAGEMENT key,
+//    and the identity factory links that wallet to it.
+Structs.KeyParam[] memory keys = new Structs.KeyParam[](1);
+keys[0] = _ecdsaKey(investor, KeyPurposes.MANAGEMENT);
+vm.broadcast(ISSUER_KEY);
+IIdentity identity = IIdentity(idFactory.createIdentityFor(investor, IdentityTypes.INDIVIDUAL, salt, keys));
+
+// 2. The KYC provider signs a claim about that identity (off-chain).
+string memory uri = string.concat("https://kyc.example/", salt);
+(Structs.ClaimData memory data, bytes memory signature) = _signKycClaim(address(identity), uri);
+
+// 3. The investor adds the signed claim to their own identity.
+vm.broadcast(investorKey);
+identity.addClaim(KYC_TOPIC, 1, _load("kycIssuer"), signature, data, uri);
+```
+
+The signing happens off-chain, at the KYC provider:
+
+```solidity title="Step5_Investors — _signKycClaim"
+data = Structs.ClaimData({
+    issuedAt: block.timestamp,
+    validUntil: 0, // never expires
+    metadataHash: ERC734Validator(_load("validator")).getMetadataHash(1, uri), // binds scheme 1 + uri
+    payload: ""
+});
+bytes32 digest = IIdentity(_load("kycIssuer")).getClaimHash(subject, KYC_TOPIC, data);
+(uint8 v, bytes32 r, bytes32 s) = vm.sign(KYC_SIGNER_KEY, digest);
+signature = abi.encode(abi.encodePacked(vm.addr(KYC_SIGNER_KEY)), abi.encodePacked(r, s, v));
+```
+
+```bash
+step scripts/Quickstart.s.sol:Step5_Investors
+```
+
+<Callout type="warn">
+**The claim signature is not a plain signature over a hash.** It is an **ERC-7913 envelope**, `abi.encode(signer, signature)`, wrapping a signature over an **EIP-712 digest fetched from the claim issuer's own identity** with `getClaimHash`. Code carried over from v4 signs a bare hash and fails with `InvalidClaim`.
+</Callout>
+
+<Callout>
+**No registration step.** Alice and Bob are never registered in the token's registry, and they are eligible anyway. When the registry holds no entry for a wallet, it asks the IdentityFactory, which linked the wallet when `createIdentityFor` ran.
+
+`registerIdentity` (gated by `AGENT`) is still there. It adds a local binding that does not depend on that lookup, which matters for wallets on other chains: the factory lookup is keyed to the current chain. Its `country` argument is accepted and ignored. In v5 country is a claim, and `updateCountry` reverts with `Deprecated`.
+</Callout>
+
+<details>
+<summary>Inside a claim</summary>
+
+| Field | Meaning |
+|---|---|
+| `topic` | What the claim asserts, here `KYC_TOPIC` |
+| `issuer` | The claim issuer's identity (not its signing key) |
+| `issuedAt`, `validUntil` | Validity window. `validUntil: 0` never expires. An expired claim stops counting, and the investor stops being eligible. |
+| `metadataHash` | EIP-712 hash of `(scheme, uri)`. Binds both to the signature: `addClaim` must be called with the same scheme and uri or it reverts with `ClaimMetadataMismatch`. |
+| `payload` | Arbitrary data the issuer signs, for example a country code. Empty here. |
+
+**Who may add the claim.** A management key of the identity, here the investor's own wallet. The claim issuer's identity also exposes `addClaimTo` for pushing a claim it signed.
+
+**Revoking.** The claim issuer revokes a claim it signed with `revokeClaimByDigest`. The claim stops being valid on every token that relies on it, with nothing to update per token.
+
+</details>
+
+## Step 6: Mint, unpause, transfer
+
+```solidity title="Step6_Issue"
+vm.startBroadcast(OPERATOR_KEY);
+token.mint(alice, 1000); // minting works while paused
+token.unpause(); // a new suite starts paused
+vm.stopBroadcast();
+
+vm.broadcast(ALICE_KEY);
+token.transfer(bob, 100);
+
+// Gate 2 in action: top bob up to the 1,000 cap, then ask before sending one more.
+vm.broadcast(OPERATOR_KEY);
+token.mint(bob, 900);
+
+(bool unfrozen, bool eligible, bool compliant) = checker.getTransferStatus(address(token), alice, bob, 1);
+```
+
+```bash
+step scripts/Quickstart.s.sol:Step6_Issue
+```
+
+```text
+  alice -> bob, 1 more: unfrozen true
+                       eligible true
+                       compliant false
+```
+
+Bob is eligible, so gate 1 passes. Bob holds 1,000, the cap, so gate 2 refuses. Sending the transfer anyway reverts with `ComplianceNotFollowed`.
+
+<Callout type="warn">
+**A new suite starts paused, and minting works anyway.** An issuer can mint the whole book, see no error, and only find the pause when the first investor tries to move tokens. There, `EnforcedPause` looks like a compliance failure but is not one.
+</Callout>
+
+**Ask before you send.** `UtilityChecker.getTransferStatus(token, from, to, amount)` returns the three answers a bare revert hides, so an application can tell a user *why* a transfer would be refused:
+
+| Value | `true` means |
+|---|---|
+| first | The token is not paused, neither wallet is frozen, and the amount fits in the sender's unfrozen balance |
+| second | The **recipient** is eligible (`isVerified(to)`). The sender is not checked here. |
+| third | Every bound compliance rule allows this amount |
+
+`getVerifiedDetails` and `getTransferDetails` on the same contract break each answer down per claim topic and per module.
+
+## Check your deployment
+
+This works whichever path you deployed with. Replace the addresses with your own (the Factory path wrote them to `deployments/quickstart.json`).
+
+```bash
+TOKEN=$(jq -r .token deployments/quickstart.json)
+REGISTRY=$(cast call $TOKEN 'identityRegistry()(address)' --rpc-url $RPC)
+ALICE=0x90F79bf6EB2c4f870365E785982E1f101E93b906
+BOB=0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65
+
+cast call $TOKEN 'paused()(bool)' --rpc-url $RPC
+cast call $TOKEN 'totalSupply()(uint256)' --rpc-url $RPC
+cast call $TOKEN 'balanceOf(address)(uint256)' $ALICE --rpc-url $RPC
+cast call $TOKEN 'balanceOf(address)(uint256)' $BOB --rpc-url $RPC
+cast call $REGISTRY 'isVerified(address)(bool)' $ALICE --rpc-url $RPC
+cast call $REGISTRY 'isLocallyRegistered(address)(bool)' $ALICE --rpc-url $RPC
+```
+
+Six lines of output, in order:
+
+```text
+false     the token is unpaused
+1900      total supply
+900       Alice's balance
+1000      Bob's balance, exactly at the cap
+true      Alice is eligible
+false     Alice was never registered in the token's own registry
+```
+
+To start over, restart Anvil and delete `deployments/quickstart.json`.
+
+## Deploy with the Console
+
+<Callout type="info">
+The Console is not yet publicly available. This section will be completed when it is.
+</Callout>
+
+The Console will cover the same decisions as the Factory path, without code. Until then, use this table to see where each decision is made:
+
+| Factory step | Console |
+|---|---|
+| 1. Platform | *To be documented* |
+| 2. Claim issuers and topics | *To be documented* |
+| 3. Suite parameters | *To be documented* |
+| 4. Roles | *To be documented* |
+| 5. Investor identities and claims | *To be documented* |
+| 6. Mint, unpause, transfer | *To be documented* |
+
+A Console deployment ends in the same on-chain state, so [Check your deployment](#check-your-deployment) applies unchanged.
+
+## Deploy with the SDK
+
+<Callout type="info">
+T-REX's v5 SDK is not yet available. This section will be completed when it is.
+</Callout>
+
+<Callout>
+`@openzeppelin/identity-sdk` is a different SDK. It manages ONCHAINID identities, keys and claims, which is step 5 here. It does not deploy tokens.
+</Callout>
+
+| Factory step | SDK |
+|---|---|
+| 1. Platform | *To be documented* |
+| 2. Claim issuers and topics | *To be documented* |
+| 3. Suite parameters | *To be documented* |
+| 4. Roles | *To be documented* |
+| 5. Investor identities and claims | *To be documented* |
+| 6. Mint, unpause, transfer | *To be documented* |
+
+## Before you deploy for real
+
+<details>
+<summary>Audits and versions</summary>
+
+T-REX v5 has been audited by OpenZeppelin. Read the [audit report](https://www.openzeppelin.com/news/trex-v5-audit).
+
+This guide is written and verified against tag `5.0.2`, run end to end on a local chain.
+
+At `5.0.2`, the three network singletons — `TREXFactory`, `TREXImplementationAuthority` and `TrustedGatewayRegistry` — take no constructor arguments. Each is deployed as an implementation behind an `ERC1967Proxy` that calls `initialize` in the same transaction, and is upgraded through `upgradeToAndCall`, which `AccessManagerSetupLib` maps to `VERSION_MANAGER`. Every address you hand on afterwards is the proxy's. That changes the [platform step](/t-rex/platform) only: suite addresses still derive from the factory's address, and steps 2 to 6 are unchanged. The repository's `CHANGELOG.md` lists the initializer signatures.
+
+</details>
+
+<details>
+<summary>Keys, admins and delays</summary>
+
+* Never reuse Anvil's keys. They are public.
+* The platform's `ADMIN_ROLE` can grant itself any platform role. Hold it in a multisig or a timelock, not a deployer key, and move it there once setup is done.
+* The same applies to each suite's `ADMIN_ROLE`, which `accessManagerAdmin` receives.
+* Consider execution delays on powerful roles (`grantRole`'s last argument): `AGENT_FORCED_TRANSFER`, `AGENT_RECOVERY_ADDRESS`, `OWNER`, and the platform's `VERSION_MANAGER`.
+
+</details>
+
+<details>
+<summary>What you cannot change once tokens exist</summary>
+
+* **Registry and compliance.** Once supply is above zero, `setIdentityRegistry` and `setCompliance` revert with `TokenCirculating`. The compliance likewise refuses to unbind a token that has supply.
+* **Decimals** are fixed at deployment.
+* **The salt** is spent. Redeploying needs a new salt, and gives a new address.
+
+What you can still change: trusted issuers and claim topics (`OWNER`), compliance modules (`OWNER`), the cap of a bound `MaxBalancePerIdentityModule` (`callModuleFunction`, `OWNER`), name and symbol (`TOKEN_MANAGER`), and who holds every role.
+
+</details>
+
+<details>
+<summary>Country rules</summary>
+
+In v5, country is no longer stored by the registry. It is a claim on the investor's identity, like KYC. `updateCountry` reverts with `Deprecated`, and `investorCountry` always returns 0. The registry's documentation points to a country module on the compliance as the place that enforces country.
+
+**At `5.0.2`, T-REX ships no country module.** The modules it ships are `MaxBalancePerIdentityModule`, `SpenderVerificationModule` and `SpenderWhitelistModule`. To restrict by country today, write a compliance module. Every module receives the sender's and recipient's identities (`ctx.fromIdentity`, `ctx.toIdentity`), so a country rule reads the country claim from the recipient's identity and answers `0` or `type(uint256).max`. See `docs/compliance-modules.md` in the T-REX repository for how to write one.
+
+Country rules belong in compliance, not in the identity gate, when they depend on the movement. "Only EU residents may hold this" can be a required claim topic. "At most 99 US holders" needs a compliance module.
+
+</details>
+
+<details>
+<summary>Upgrades</summary>
+
+Suites deployed with `deployTREXSuite` follow the platform's implementation authority. When `VERSION_MANAGER` publishes a version, every following suite runs it. If an issuer must approve its own upgrades, deploy with `deployTREXSuiteIsolated` (see step 3).
+
+</details>
+
+<details>
+<summary>Same addresses on several chains</summary>
+
+Suite addresses depend only on the factory's address, the salt and the contract type. Deploy the `TREXFactory` at the same address on each chain, and a salt gives the same token address everywhere. Investors' wallets are linked per chain: the IdentityFactory keys wallets by chain, so on another chain a wallet needs its own link, or a local `registerIdentity`.
+
+</details>
+
+<details>
+<summary>The eligibility kill switch</summary>
+
+`disableEligibilityChecks()` on the registry (`OWNER`) stops checking claims. A wallet still needs an active identity, so tokens never land on a wallet the compliance cannot attribute to an owner. `enableEligibilityChecks()` turns checks back on.
+
+</details>
+
+## What can go wrong
+
+| Symptom | Cause | Fix | Pinned by |
+|---|---|---|---|
+| ``Error: `Unknown1` is above the contract size limit (25141 > 24576)`` | `forge script` ran without `--code-size-limit`. Despite the word "Error", the run continues | Nothing, if the step reported `ONCHAIN EXECUTION COMPLETE & SUCCESSFUL`. Pass `--code-size-limit 60000` to silence it | — |
+| `vm.writeJson: failed to open file ".../deployments/quickstart.json"` | `deployments/` does not exist; it is gitignored, and `vm.writeJson` will not create it | `mkdir -p deployments`, then re-run the step | — |
+| The [platform step](/t-rex/platform) never finishes; Anvil's log shows `CreateContractSizeLimit` | Anvil was started without the raised limit | Restart with `anvil --code-size-limit 60000` and delete `deployments/quickstart.json` | — |
+| `ParserError: Source "dependencies/onchain-id-develop/dependencies/..." not found` | You pointed forge at the ONCHAINID dependency's own tree (its tests, for example). It expects its own dependencies, which T-REX does not install | Build with `forge build contracts`, or a bare `forge build` | `verify-quickstart.sh --check-claims` |
+| `NotAuthorizedForIdentityType` on `deployTREXSuite` | The factory cannot create the token's identity: `setupIdentityFactoryPolicy` was not run, or was run on a different manager than the IdentityFactory's | Run it against the IdentityFactory's access manager | — |
+| `NotAuthorizedForIdentityType` on `createIdentityFor` | The caller lacks the role the identity type's policy names | Grant it (`IDENTITY_ISSUER` here) | — |
+| `AccessManagedUnauthorized` on `deployTREXSuite` | The caller lacks the suite-deployer role | Grant it (`TOKEN_ISSUER` here) | — |
+| `TokenAlreadyDeployed` | The salt was used before on this factory | Use a new salt | `test_T05_areusedSaltIsRefused` |
+| `MaxClaimTopicsReached(5)`, `MaxClaimIssuersReached(5)` | More than 5 topics or issuers at deployment | Trim the list | `test_T05_sixClaimTopicsIsRefused` |
+| `MaxModulesReached(25)` | More than 25 compliance modules | Combine rules | `test_T05_theTwentySixthComplianceModuleIsRefused` |
+| `TrustedIssuerHasNoCode` | A trusted issuer is a wallet, not a contract | Use the issuer's identity address | `SilentClaimIssuer.t.sol:155` (T-REX's own suite) |
+| `AccessManagerUnauthorizedAccount` on `grantRole` | `ADMIN_ROLE` granting an agent or configuration role directly | Grant yourself `AGENT_ADMIN` or `SUITE_ADMIN` first | `test_Roles_adminCannotGrantAnAgentRoleDirectly` |
+| `AccessManagedUnauthorized` on `mint` | The caller lacks `AGENT_MINTER` (holding `ADMIN_ROLE` or `AGENT` is not enough) | Grant `AGENT_MINTER` | `test_Step5_CommissionedSuiteIsLockedDownNotAdminOnly` |
+| `InvalidClaim` on `addClaim` | A v4-style signature: a bare hash, no ERC-7913 envelope | Sign `getClaimHash` from the issuer and wrap it as `abi.encode(signer, sig)` | `test_aV4StyleBareSignatureIsRejected` |
+| `InvalidClaim` on `addClaim`, envelope correct | The signing key is not registered on the issuer's identity with the `CLAIM_SIGNER` purpose | Add the key with that purpose, or sign with one that has it | `test_Refused_SignerWithoutClaimSignerPurpose` |
+| `ClaimMetadataMismatch` on `addClaim` | The scheme or uri passed differs from the one in `metadataHash` | Pass the same scheme and uri you signed | `test_Claims_uriMustMatchTheOneThatWasSigned` |
+| `UnverifiedIdentity` on a transfer or mint | The recipient has no identity, or no valid claim for a required topic | Onboard them (step 5) | `test_Refused_NoClaim` |
+| `ComplianceNotFollowed` though `isVerified` is true | Gate 2, not gate 1: a compliance rule refused | Check `getTransferDetails` for the module that said no | `test_Refused_OverTheBalanceCap` |
+| Every mint refused by compliance | `MaxBalancePerIdentityModule` bound without its setting, so the cap is 0 | Pass `setMaxBalance` in `complianceSettings` | `test_Step4_ModuleBoundWithoutItsSettingRefusesEverything` |
+| `EnforcedPause` on the first transfer | A new suite starts paused | `unpause()` as `AGENT_PAUSER` | `test_T14_mintWorksPausedButTransferDoesNot` |
+| `Deprecated` from `updateCountry` | Country is a claim in v5 | See [Country rules](#before-you-deploy-for-real) | `test_T03_updateCountryIsDeprecated` |
+| `TokenCirculating` | Changing registry or compliance after the first mint | Decide these before minting | `test_T04_setComplianceRevertsOnceSupplyExists` |
+| `cast` says `encode length mismatch: expected 1 types, got 3`, or `command not found: #` | A shell command was pasted with a trailing `#` comment into **zsh**, the default macOS shell, where `INTERACTIVE_COMMENTS` is off and `#` is not a comment | Delete the trailing comment, or run `setopt interactive_comments` once. The blocks on this page carry no inline comments for this reason | — |
+
+Rows with a test in the last column are reproduced on-chain. Most live in
+`test/guides/QuickstartGotchas.t.sol`, `test/guides/QuickstartFixture.t.sol` and
+`test/guides/WalkthroughClaims.t.sol`; one is pinned by T-REX's own
+`test/integration/registries/SilentClaimIssuer.t.sol`. Run them with
+`forge test --match-path "test/guides/*.t.sol"`. The rows marked — are environmental or depend on how
+you invoke forge, so they are checked by `scripts/verify-quickstart.sh` instead, or not at all.
+
+## Next steps
+
+* Re-run the whole sequence any time from the [Quickstart](/t-rex/quickstart) - the same six steps, one command, no prose in the way.
+* Read `docs/compliance-modules.md` in the T-REX repository to write your own rule.
+* Run the T-REX test suite (`forge test`) to see every module, role and failure mode exercised.
