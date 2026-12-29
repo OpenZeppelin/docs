@@ -73,7 +73,11 @@ and both exist to keep per-operation randomness distinct (see below), not to pre
 
 What an observer learns from this is the set of registered `accountId`s, which accounts transact with which,
 how many credits each account has received, and how often each escrow has been spent from.
-What an observer does not learn is any balance, any transferred amount, or any allowance cap,
+[register] and [sweep] also write a constant encryption of zero, which is recognizable on sight:
+a pending slot holding it has received nothing since the last sweep,
+and a spendable slot holding it has never swept a credit, spent, or approved.
+A zero balance reached by spending is randomized and not recognizable.
+What an observer does not learn is any other balance, any transferred amount, or any allowance cap,
 unless the deployment also tracks public supply (see [Minting, burning and supply](#minting-burning-and-supply)).
 
 ### What the user holds privately
@@ -197,7 +201,8 @@ EscrowEntry { spenderCt, ownerCt, ownerMemo }
 
 Re-approving first refunds any prior escrow for that spender back to the owner's balance (a homomorphic add of `ownerCt`,
 no plaintext needed) and then escrows the new amount, so allowances replace rather than stack.
-Revoking is `approve(spender, 0)`. What reaches the ledger: the owner's and spender's ids, the owner's new balance ciphertext,
+Revoking is `approve(spender, 0)`, which leaves a zero-valued entry: the spender can still call [transferFrom] at value 0,
+which moves nothing but appends a memo to the recipient's list. What reaches the ledger: the owner's and spender's ids, the owner's new balance ciphertext,
 and the entry; the cap is not disclosed.
 
 Funding the allowance up front is required. The spender holds no owner encryption key, so at spend time it can only prove
@@ -220,7 +225,7 @@ The owner receives no balance memo (its spendable balance did not change) and in
 to learn how much is left in escrow. That is what lets the owner prove its post-refund balance on the next `approve`,
 when the remainder flows back into `_balances`. Without the memo a partial spend would strand the escrow.
 
-[allowance] returns the entry, or an on-curve placeholder when none exists. The placeholder's `spenderCt` and `ownerCt`
+[allowance] returns the entry, or a placeholder when none exists. The placeholder's `spenderCt` and `ownerCt`
 are genuine encryptions of zero, but its `ownerMemo` is a sentinel whose `ephemeralPk` is the identity point,
 which `EcdhMask_decrypt` rejects. A wallet tests for the sentinel instead of decrypting it.
 The sentinel is also what tells "no allowance" from "an allowance of zero", since `approve` stores a real memo even for zero.
@@ -252,7 +257,7 @@ and the pairing of each token operation with its accounting block is the composi
 A composing contract that enforces policy on the caller (freeze lists, KYC, pause) cannot read the caller's identity itself:
 the caller is derived from a witness inside the module, and a second witness call in the wrapper could return a different secret.
 For that reason every caller-authenticating circuit ([register], [_burn], [transfer], [_move], [approve], [transferFrom],
-[sweep], [_burnFrom]) returns the `accountId` it authenticated. Gate on the returned value after the call;
+[sweep], [_burnFrom], [clearMemos]) returns the `accountId` it authenticated. Gate on the returned value after the call;
 an assertion that fails anywhere in a circuit invalidates the whole transaction, so a post-call check still blocks the operation.
 The returned id is always the caller (sender, approver, spender, or registrant), never `to` or `fromAddress`,
 which are explicit arguments a wrapper gates directly.
@@ -346,8 +351,8 @@ export circuit sweep(): Bytes<32> {
   return Token_sweep();
 }
 
-export circuit clearMemos(expectedEpoch: Uint<64>): [] {
-  Token_clearMemos(expectedEpoch);
+export circuit clearMemos(expectedEpoch: Uint<64>): Bytes<32> {
+  return Token_clearMemos(expectedEpoch);
 }
 
 // Conserving value operations
@@ -422,6 +427,8 @@ A wallet integrating this contract typically:
   and the account id does not move, so an upgrade that derives keys differently leaves every balance, pending balance,
   escrow and memo permanently unreachable. A changed derivation applies to fresh deployments only,
   and off-chain code that mirrors `derivePk` must keep the instance's derivation for its lifetime.
+  Stored keys and ciphertexts also persist in the runtime's `JubjubPoint` encoding, which carries no stability guarantee,
+  so a runtime that encodes points differently breaks existing instances.
 * The library targets ZKIR v2, which compiler 0.34.0 emits by default.
   Under `--feature-zkir-v3`, key generation fails with `Unsupported test_eq: JubjubScalar == JubjubScalar`
   for any impure circuit that reaches `ElGamal.encryptPoint`, which every value circuit of this module does ([compact#757]).

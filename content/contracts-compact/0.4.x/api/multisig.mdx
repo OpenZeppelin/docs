@@ -2,6 +2,8 @@
 title: Multisig API
 ---
 
+import { API_SOURCE_VERSION } from "../utils/constants.js";
+
 This page provides the full API for the Multisig modules.
 
 <Callout type='info'>
@@ -13,6 +15,7 @@ The page covers the following modules:
 - [Signer](#Signer): the registry of who may approve and how many approvals are required, generic over the signer identity type.
 - [Secp256k1EcdsaMultisig](#Secp256k1EcdsaMultisig): a `t`-of-`n` signer set of secp256k1 key commitments that verifies `t` ECDSA approvals over a digest.
 - [ProposalManager](#ProposalManager): the lifecycle of transfer proposals, independent of the token kind.
+- [RecipientTypes](#RecipientTypes): the `Recipient` and `RecipientKind` types shared by the modules, with no ledger state.
 - [ShieldedTreasury](#ShieldedTreasury): holds one shielded coin per token color on the ledger and sends from it.
 - [ShieldedTreasuryStateless](#ShieldedTreasuryStateless): receives and sends shielded coins without keeping any ledger state.
 - [UnshieldedTreasury](#UnshieldedTreasury): holds unshielded tokens with a tracked per-color balance.
@@ -25,7 +28,7 @@ The page covers the following modules:
 ## Signer [toc] [#Signer]
 <APIGithubLinkHeader
     moduleName="Signer"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/Signer.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/Signer.compact`}
 />
 
 ```ts
@@ -261,7 +264,7 @@ None.
 ## Secp256k1EcdsaMultisig [toc] [#Secp256k1EcdsaMultisig]
 <APIGithubLinkHeader
     moduleName="Secp256k1EcdsaMultisig"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/Secp256k1EcdsaMultisig.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/Secp256k1EcdsaMultisig.compact`}
 />
 
 ```ts
@@ -446,7 +449,7 @@ None.
 ## ProposalManager [toc] [#ProposalManager]
 <APIGithubLinkHeader
     moduleName="ProposalManager"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/ProposalManager.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/ProposalManager.compact`}
 />
 
 ```ts
@@ -475,27 +478,7 @@ import "./node_modules/@openzeppelin/compact-contracts/multisig/ProposalManager"
   * `Expired`: stored `Active` with an `expiry` at or before the current block time. Never stored.
 </APIItemCompact>
 
-#### RecipientKind [toc] [#ProposalManager-RecipientKind]
-#### [!toc] [#ProposalManager-RecipientKind]
-<APIItemCompact
-  circuitSig="enum RecipientKind { ShieldedUser, UnshieldedUser, Contract }"
-  kind="enum"
-  id="ProposalManager-RecipientKind"
->
-  Says how a recipient's 32 address bytes are to be read: as a Zswap coin public key, a user address, or a contract address.
-  `Contract` is accepted by both [toShieldedRecipient](#ProposalManager-toShieldedRecipient) and [toUnshieldedRecipient](#ProposalManager-toUnshieldedRecipient),
-  so the tag alone does not determine the rail.
-</APIItemCompact>
-
-#### Recipient [toc] [#ProposalManager-Recipient]
-#### [!toc] [#ProposalManager-Recipient]
-<APIItemCompact
-  circuitSig="struct Recipient { kind: RecipientKind, address: Bytes<32> }"
-  kind="struct"
-  id="ProposalManager-Recipient"
->
-  A typed recipient. Construct it with the recipient helper circuits rather than directly.
-</APIItemCompact>
+`Recipient` and `RecipientKind` are re-exported from [RecipientTypes](#RecipientTypes).
 
 #### Proposal [toc] [#ProposalManager-Proposal]
 #### [!toc] [#ProposalManager-Proposal]
@@ -796,10 +779,54 @@ None.
 
 ---
 
+## RecipientTypes [toc] [#RecipientTypes]
+<APIGithubLinkHeader
+    moduleName="RecipientTypes"
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/RecipientTypes.compact`}
+/>
+
+```ts
+import "./node_modules/@openzeppelin/compact-contracts/multisig/RecipientTypes";
+```
+
+A contract that needs only these types imports this module rather than `ProposalManager`,
+which would add its ledger fields to the contract.
+
+---
+
+### Types [toc] [#RecipientTypes-Types]
+### Types [!toc] [#RecipientTypes-Types]
+
+#### RecipientKind [toc] [#RecipientTypes-RecipientKind]
+#### [!toc] [#RecipientTypes-RecipientKind]
+<APIItemCompact
+  circuitSig="enum RecipientKind { ShieldedUser, UnshieldedUser, Contract }"
+  kind="enum"
+  id="RecipientTypes-RecipientKind"
+>
+  Says how a recipient's 32 address bytes are to be read.
+
+  * `ShieldedUser`: a Zswap coin public key. Accepted by [toShieldedRecipient](#ProposalManager-toShieldedRecipient) only.
+  * `UnshieldedUser`: a user address. Accepted by [toUnshieldedRecipient](#ProposalManager-toUnshieldedRecipient) only.
+  * `Contract`: a contract address. Accepted by both, so the tag alone does not determine the rail.
+</APIItemCompact>
+
+#### Recipient [toc] [#RecipientTypes-Recipient]
+#### [!toc] [#RecipientTypes-Recipient]
+<APIItemCompact
+  circuitSig="struct Recipient { kind: RecipientKind, address: Bytes<32> }"
+  kind="struct"
+  id="RecipientTypes-Recipient"
+>
+  A transfer target. With [ProposalManager](#ProposalManager), construct it with the recipient helper circuits rather than directly.
+</APIItemCompact>
+
+---
+
 ## ShieldedTreasury [toc] [#ShieldedTreasury]
 <APIGithubLinkHeader
     moduleName="ShieldedTreasury"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/ShieldedTreasury.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/ShieldedTreasury.compact`}
 />
 
 ```ts
@@ -865,13 +892,13 @@ None.
   The coin is then merged with any existing coin of the same color,
   or inserted as a new entry if no coin of that color exists.
 
-  Zero-value deposits are permitted and are not always a no-op. On a color the
-  treasury does not yet hold, a zero-value coin is inserted and occupies that
-  color's single slot until a later deposit merges into it; if a coin of that
-  color already exists, the zero merges into it via `mergeCoinImmediate` and
-  the stored value is unchanged. They may serve as signaling mechanisms when
-  events are supported. They are not useful as privacy decoys, this
-  treasury's holdings are public (see the module header).
+  <Callout type='warn'>
+    Every deposit of a color replaces the coin that [_send](#ShieldedTreasury-_send) reads for that
+    color, so a deposit that lands first invalidates every pending `_send` of it.
+    A consumer that exposes `_deposit` without access control lets any depositor
+    delay authorized sends for as long as they keep depositing; the sends must
+    then be re-proven. No funds are lost.
+  </Callout>
 
   <Callout type='info'>
     Access control is NOT enforced here.
@@ -881,6 +908,7 @@ None.
 
   Requirements:
 
+  * The coin's value must be non-zero.
   * Deposit must not cause received total overflow.
 </APIItemCompact>
 
@@ -988,7 +1016,7 @@ None.
 ## ShieldedTreasuryStateless [toc] [#ShieldedTreasuryStateless]
 <APIGithubLinkHeader
     moduleName="ShieldedTreasuryStateless"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/ShieldedTreasuryStateless.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/ShieldedTreasuryStateless.compact`}
 />
 
 ```ts
@@ -1078,7 +1106,7 @@ None.
 ## UnshieldedTreasury [toc] [#UnshieldedTreasury]
 <APIGithubLinkHeader
     moduleName="UnshieldedTreasury"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/UnshieldedTreasury.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/UnshieldedTreasury.compact`}
 />
 
 ```ts
@@ -1125,6 +1153,15 @@ None.
   are supported. On a color the treasury has not held, a zero-value
   operation creates a zero-valued `_balances` entry, which
   [getTokenBalance](#UnshieldedTreasury-getTokenBalance) reports the same as absence.
+
+  <Callout type='warn'>
+    Every non-zero deposit of a color rewrites the `_balances` entry that
+    [_send](#UnshieldedTreasury-_send) reads, so a deposit that lands first invalidates every pending
+    `_send` of that color.
+    A consumer that exposes `_deposit` without access control lets any depositor
+    delay authorized sends for as long as they keep depositing; the sends must
+    then be re-proven. No funds are lost.
+  </Callout>
 
   <Callout type='info'>
     Access control is NOT enforced here.
@@ -1190,7 +1227,7 @@ None.
 ## ForwarderPrivate [toc] [#ForwarderPrivate]
 <APIGithubLinkHeader
     moduleName="ForwarderPrivate"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/ForwarderPrivate.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/ForwarderPrivate.compact`}
 />
 
 ```ts
@@ -1345,7 +1382,7 @@ None.
 ## ForwarderShielded [toc] [#ForwarderShielded]
 <APIGithubLinkHeader
     moduleName="ForwarderShielded"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/ForwarderShielded.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/ForwarderShielded.compact`}
 />
 
 ```ts
@@ -1448,7 +1485,7 @@ None.
 ## ForwarderUnshielded [toc] [#ForwarderUnshielded]
 <APIGithubLinkHeader
     moduleName="ForwarderUnshielded"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/ForwarderUnshielded.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/ForwarderUnshielded.compact`}
 />
 
 ```ts
@@ -1539,7 +1576,7 @@ None.
 ## ShieldedMultiSigV2 [toc] [#ShieldedMultiSigV2]
 <APIGithubLinkHeader
     moduleName="ShieldedMultiSigV2"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/presets/ShieldedMultiSigV2.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/presets/ShieldedMultiSigV2.compact`}
 />
 
 ```ts
@@ -1554,16 +1591,7 @@ It requires ZKIR v3, and implementing contracts MUST NOT import `Signer` or `Sec
 ### Types [toc] [#ShieldedMultiSigV2-Types]
 ### Types [!toc] [#ShieldedMultiSigV2-Types]
 
-#### Proposal_Recipient [toc] [#ShieldedMultiSigV2-Proposal_Recipient]
-#### [!toc] [#ShieldedMultiSigV2-Proposal_Recipient]
-<APIItemCompact
-  circuitSig="struct Proposal_Recipient { kind: Proposal_RecipientKind, address: Bytes<32> }"
-  kind="struct"
-  id="ShieldedMultiSigV2-Proposal_Recipient"
->
-  Re-export of the ProposalManager [Recipient](#ProposalManager-Recipient), needed for the [execute](#ShieldedMultiSigV2-execute) signature.
-  Importing `ProposalManager` again instead would give the implementing contract a second, unwritten copy of its state.
-</APIItemCompact>
+`Recipient` and `RecipientKind` are re-exported from [RecipientTypes](#RecipientTypes) for the [execute](#ShieldedMultiSigV2-execute) signature.
 
 ### Ledger [toc] [#ShieldedMultiSigV2-Ledger]
 ### Ledger [!toc] [#ShieldedMultiSigV2-Ledger]
@@ -1643,7 +1671,7 @@ None.
 #### [!toc] [#ShieldedMultiSigV2-execute]
 <APIItemCompact
   circuitSig='execute(
-    to: Proposal_Recipient,
+    to: Recipient,
     amount: Uint<128>,
     coin: QualifiedShieldedCoinInfo,
     pubkeys: Vector<t, Secp256k1Point>,
@@ -1743,7 +1771,7 @@ None.
 ## NativeShieldedTokenIssuer [toc] [#NativeShieldedTokenIssuer]
 <APIGithubLinkHeader
     moduleName="NativeShieldedTokenIssuer"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/multisig/presets/NativeShieldedTokenIssuer.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/multisig/presets/NativeShieldedTokenIssuer.compact`}
 />
 
 ```ts

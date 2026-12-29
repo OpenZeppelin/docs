@@ -2,6 +2,8 @@
 title: ConfidentialFungibleToken API
 ---
 
+import { API_SOURCE_VERSION } from "../utils/constants.js";
+
 This module provides the full ConfidentialFungibleToken module API.
 
 <Callout type='info'>
@@ -17,7 +19,7 @@ The page covers the following modules:
 ## ConfidentialFungibleToken [toc] [#ConfidentialFungibleToken]
 <APIGithubLinkHeader
     moduleName="ConfidentialFungibleToken"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/token/ConfidentialFungibleToken.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/token/ConfidentialFungibleToken.compact`}
 />
 
 ```ts
@@ -56,6 +58,9 @@ import "./node_modules/@openzeppelin/compact-contracts/token/ConfidentialFungibl
   moves pending into spendable, via [sweep](#ConfidentialFungibleToken-sweep), so a third party spamming dust
   credits cannot churn a victim's spendable ciphertext and invalidate their
   in-flight spend proofs. A wallet's total is [balanceOf](#ConfidentialFungibleToken-balanceOf) + [pendingOf](#ConfidentialFungibleToken-pendingOf).
+
+  A slot still holding the `encryptZero` value [register](#ConfidentialFungibleToken-register) writes is publicly
+  recognizable: the account has never swept a credit, spent, or approved.
 </APIItemCompact>
 
 #### _pending [toc] [#ConfidentialFungibleToken-_pending]
@@ -68,6 +73,9 @@ import "./node_modules/@openzeppelin/compact-contracts/token/ConfidentialFungibl
   Incoming (unconfirmed) balances, encrypted under each account's
   ElGamal key. Credits land here rather than in `_balances`; the owner moves
   them across with [sweep](#ConfidentialFungibleToken-sweep).
+
+  [register](#ConfidentialFungibleToken-register) and [sweep](#ConfidentialFungibleToken-sweep) both write `encryptZero` here, which is
+  publicly recognizable: no credit has arrived since the later of the two.
 </APIItemCompact>
 
 #### _encryptionKeys [toc] [#ConfidentialFungibleToken-_encryptionKeys]
@@ -344,15 +352,14 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 <APIItemCompact
   circuitSig="allowance(owner: Bytes<32>, spender: Bytes<32>) → EscrowEntry"
   kind="circuit"
-  complexity="k=10, rows=936"
+  complexity="k=11, rows=1484"
   modulePrefix="ConfidentialFungibleToken"
 >
   Returns the escrow entry (the encrypted allowance) that `owner`
   granted `spender`. When no allowance exists, returns a placeholder entry
-  rather than `default<EscrowEntry>`: the returned Jubjub points are on-curve,
-  so the view is safe to prove (e.g. through a contract-to-contract call),
-  whereas a zeroed default holds off-curve points. The cap is encrypted, not
-  public.
+  (encrypted amounts that decrypt to 0 and a sentinel memo), which is
+  provable, e.g. through a contract-to-contract call. The cap is encrypted,
+  not public.
 
   <Callout type='info'>
     The placeholder's `spenderCt` and `ownerCt` are genuine encryptions
@@ -369,6 +376,10 @@ The TypeScript witnesses in the repository are test-only and are not published; 
     ([transferFrom](#ConfidentialFungibleToken-transferFrom)/`burnFrom`) gates on `_escrow` membership independently, so a
     non-existent allowance is unspendable.
   </Callout>
+
+  Requirements:
+
+  * Contract is initialized.
 </APIItemCompact>
 
 #### isRegistered [toc] [#ConfidentialFungibleToken-isRegistered]
@@ -376,10 +387,14 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 <APIItemCompact
   circuitSig="isRegistered(account: Bytes<32>) → Boolean"
   kind="circuit"
-  complexity="k=9, rows=303"
+  complexity="k=9, rows=305"
   modulePrefix="ConfidentialFungibleToken"
 >
   Returns whether `account` has registered an encryption key.
+
+  Requirements:
+
+  * Contract is initialized.
 </APIItemCompact>
 
 #### register [toc] [#ConfidentialFungibleToken-register]
@@ -424,7 +439,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 
   * Contract is initialized.
   * `value` is within [MAX_TRANSFER_VALUE](#ConfidentialFungibleToken-MAX_TRANSFER_VALUE).
-  * `account` is registered.
+  * `account` is registered and is not the zero account.
 </APIItemCompact>
 
 #### _burn [toc] [#ConfidentialFungibleToken-_burn]
@@ -453,7 +468,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 <APIItemCompact
   circuitSig="transfer(to: Bytes<32>, value: Uint<128>) → Bytes<32>"
   kind="circuit"
-  complexity="k=16, rows=41623"
+  complexity="k=16, rows=41621"
   modulePrefix="ConfidentialFungibleToken"
 >
   Transfers `value` from the caller to `to`: debits the caller,
@@ -479,7 +494,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 <APIItemCompact
   circuitSig="_move(to: Bytes<32>, value: Uint<128>) → Bytes<32>"
   kind="circuit"
-  complexity="k=16, rows=41612"
+  complexity="k=16, rows=41610"
   modulePrefix="ConfidentialFungibleToken"
 >
   The conserving value-movement primitive: debits the caller and
@@ -566,6 +581,12 @@ The TypeScript witnesses in the repository are test-only and are not published; 
     Returns the caller's (approver's) `accountId` for caller-side gating.
   </Callout>
 
+  <Callout type='info'>
+    `approve(spender, 0)` refunds any prior escrow and stores a zero-valued
+    entry. The spender can still call [transferFrom](#ConfidentialFungibleToken-transferFrom) at value 0, which moves
+    nothing but appends a memo to the recipient's list.
+  </Callout>
+
   Also stores an owner-readable `ownerMemo` (ECDH one-time pad; see
   `crypto/EcdhMask`) in the escrow entry, carrying the current remaining
   allowance (= `value` here, refreshed to the reduced remaining on every
@@ -590,7 +611,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
     value: Uint<128>
   ) → Bytes<32>"
   kind="circuit"
-  complexity="k=17, rows=68924"
+  complexity="k=17, rows=68922"
   modulePrefix="ConfidentialFungibleToken"
   stackParams="true"
 >
@@ -614,9 +635,9 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 #### clearMemos [toc] [#ConfidentialFungibleToken-clearMemos]
 #### [!toc] [#ConfidentialFungibleToken-clearMemos]
 <APIItemCompact
-  circuitSig="clearMemos(expectedEpoch: Uint<64>) → []"
+  circuitSig="clearMemos(expectedEpoch: Uint<64>) → Bytes<32>"
   kind="circuit"
-  complexity="k=13, rows=7019"
+  complexity="k=13, rows=7041"
   modulePrefix="ConfidentialFungibleToken"
 >
   Clears the caller's memo list, letting a wallet that has folded
@@ -639,6 +660,11 @@ The TypeScript witnesses in the repository are test-only and are not published; 
     folded into a durable cache/backup. The epoch check only rules out a credit
     the caller has not seen; it does not make clearing safe for memos the caller
     never folded in.
+  </Callout>
+
+  <Callout type='info'>
+    Returns the caller's `accountId` for caller-side gating.
+    In 0.4.0 this circuit returned `[]`.
   </Callout>
 
   Requirements:
@@ -692,7 +718,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 ## ConfidentialFungibleTokenPublicSupply [toc] [#ConfidentialFungibleTokenPublicSupply]
 <APIGithubLinkHeader
     moduleName="ConfidentialFungibleTokenPublicSupply"
-    link={`https://github.com/OpenZeppelin/compact-contracts/blob/v0.4.0/contracts/src/token/extensions/ConfidentialFungibleTokenPublicSupply.compact`}
+    link={`https://github.com/OpenZeppelin/compact-contracts/blob/${API_SOURCE_VERSION}/contracts/src/token/extensions/ConfidentialFungibleTokenPublicSupply.compact`}
 />
 
 ```ts

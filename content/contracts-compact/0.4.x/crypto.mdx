@@ -83,7 +83,8 @@ without changing what it encrypts.
 
 <Callout type='warn'>
 `encryptZero()` is a constant, not a hiding encryption.
-A slot still holding it is publicly recognizable as never written.
+A slot holding it is publicly recognizable as zero by construction: never written, or reset to it.
+Subtracting a ciphertext from itself yields the same pair.
 Credit it with fresh randomness, or rerandomize it, before treating it as private.
 </Callout>
 
@@ -130,6 +131,18 @@ In practice this means the witness seed must be fresh per invocation and the tag
 
 The module does reject the two inputs that would zero the mask altogether: `pk` equal to the identity point and `r = 0`.
 Both are asserted in [encryptPoint], which every encryption path goes through.
+
+### Key association
+
+A `Ciphertext` carries nothing that binds it to a key.
+[addEncrypted], [subEncrypted], and [rerandomize] cannot check that the `pk` they are given is the key their input was encrypted under,
+and a mismatch silently produces a ciphertext that opens to the intended plaintext under no key.
+
+* Take `pk` from state the contract controls, such as its registration map, never from a caller.
+* Never change the key of a stored ciphertext without re-encrypting it in the same transition.
+
+The holder of `ek` can prove that a ciphertext opens under their key with [assertDecryptsTo];
+[assertKeyPair] only binds `ek` to `pk`.
 
 ## EcdhMask
 

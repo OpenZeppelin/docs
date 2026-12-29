@@ -27,6 +27,7 @@ title: Multisig
 [getProposalStatus]: api/multisig#ProposalManager-getProposalStatus
 [toShieldedRecipient]: api/multisig#ProposalManager-toShieldedRecipient
 [toUnshieldedRecipient]: api/multisig#ProposalManager-toUnshieldedRecipient
+[RecipientTypes]: api/multisig#RecipientTypes
 [ShieldedTreasury API]: api/multisig#ShieldedTreasury
 [ShieldedTreasury _deposit]: api/multisig#ShieldedTreasury-_deposit
 [ShieldedTreasury _send]: api/multisig#ShieldedTreasury-_send
@@ -51,8 +52,8 @@ title: Multisig
 [Eip712]: api/crypto#Eip712
 [Ecdsa]: api/crypto#Ecdsa
 [EvmAbi]: api/utils#EvmAbi
-[presets directory]: https://github.com/OpenZeppelin/compact-contracts/tree/v0.4.0/contracts/src/multisig/presets
-[examples directory]: https://github.com/OpenZeppelin/compact-contracts/tree/v0.4.0/contracts/src/multisig/examples
+[presets directory]: https://github.com/OpenZeppelin/compact-contracts/tree/{{api_source_version}}/contracts/src/multisig/presets
+[examples directory]: https://github.com/OpenZeppelin/compact-contracts/tree/{{api_source_version}}/contracts/src/multisig/examples
 
 The multisig directory provides building blocks for M-of-N governance over funds held by a contract:
 a `Signer` registry with an approval threshold, a `Secp256k1EcdsaMultisig` signer set that verifies ECDSA approvals,
@@ -230,6 +231,7 @@ A `Proposal` records a `Recipient`, a token `color`, an `amount`, an `expiry`, a
 `Inactive` for an id that was never created, and `Expired` for an `Active` proposal past its deadline.
 A `Recipient` pairs 32 address bytes with a `RecipientKind` tag (`ShieldedUser`, `UnshieldedUser`, or `Contract`)
 that says how those bytes are to be read.
+Both types come from [RecipientTypes], which holds no ledger state; `ProposalManager` re-exports them.
 Build recipients with `shieldedUserRecipient`, `unshieldedUserRecipient`, and `contractRecipient`,
 and convert them at execution time with [toShieldedRecipient] (accepts `ShieldedUser` and `Contract`)
 or [toUnshieldedRecipient] (accepts `UnshieldedUser` and `Contract`).
@@ -269,11 +271,18 @@ and a zero or otherwise unspendable address is accepted, so funds sent to it on 
 Each treasury exposes an ungated `_deposit` and `_send` pair that the contract gates with its own policy.
 They differ in what they keep on the ledger and in who handles the change of a shielded spend.
 
+<Callout type='warn'>
+  A deposit into `ShieldedTreasury` or `UnshieldedTreasury` rewrites the entry `_send` reads for that color,
+  so it invalidates every pending send of the same color, which must then be re-proven.
+  With an ungated `_deposit`, any depositor can delay authorized sends for as long as they keep depositing.
+  No funds are lost.
+</Callout>
+
 ### ShieldedTreasury
 
 The [ShieldedTreasury API] stores one coin per token color in `_coins`, a map from color to `QualifiedShieldedCoinInfo`,
 together with cumulative `_received` and `_sent` totals per color.
-[ShieldedTreasury _deposit] claims the incoming coin with `receiveShielded`
+[ShieldedTreasury _deposit] rejects a zero-value coin, claims the incoming coin with `receiveShielded`
 and merges it into the stored coin of the same color (`mergeCoinImmediate`), or inserts it when the color is new,
 so the contract never has to choose between several UTXOs of one color at spend time.
 [ShieldedTreasury _send] rejects the contract's own address as recipient,
@@ -556,7 +565,7 @@ export circuit deposit(coin: ShieldedCoinInfo): [] {
 }
 
 export circuit execute(
-  to: Multisig_Proposal_Recipient,
+  to: Multisig_Recipient,
   amount: Uint<128>,
   coin: QualifiedShieldedCoinInfo,
   pubkeys: Vector<2, Secp256k1Point>,
