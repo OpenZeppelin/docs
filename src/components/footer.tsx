@@ -84,7 +84,7 @@ export function Footer() {
 
 							{/* Copyright */}
 							<p className="text-xs text-muted-foreground">
-								© 2025 Zeppelin Group Ltd
+								© 2026 Zeppelin Group Ltd
 							</p>
 
 							{/* Legal Links */}

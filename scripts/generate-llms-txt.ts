@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
 	arbitrumStylusTree,
+	cantonTree,
 	ethereumEvmTree,
 	impactTree,
 	midnightTree,
@@ -32,11 +33,12 @@ const TREES: NavigationTree[] = [
 	polkadotTree,
 	uniswapTree,
 	impactTree,
+	cantonTree,
 ];
 
 const INTRO = `# OpenZeppelin Docs
 
-> Security-first libraries, tools, and infrastructure for building on Ethereum and other blockchains. Covers smart contract libraries for Solidity, Cairo, Stylus, Sui, Midnight, Stellar, Zama FHEVM, and Polkadot; operational tools (Monitor, Relayer, UI Builder); and the Upgrades Plugins and Contract Wizard.
+> Security-first libraries, tools, and infrastructure for building on Ethereum and other blockchains. Covers smart contract libraries for Solidity, Cairo, Stylus, Sui, Midnight, Stellar, Zama FHEVM, Polkadot, and Canton; operational tools (Monitor, Relayer, UI Builder); and the Upgrades Plugins and Contract Wizard.
 
 Each ecosystem section lists the smart-contract libraries and language-specific guides for that chain. Cross-ecosystem developer libraries and tools are grouped at the end to avoid duplication. Unversioned URLs (for example \`/contracts/\`) redirect to the latest supported version.
 `;
@@ -283,7 +285,23 @@ function main(): void {
 		if (section) parts.push(section);
 	}
 
-	writeFileSync(OUTPUT_PATH, parts.join("\n"), "utf8");
+	const content = parts.join("\n");
+
+	if (process.argv.includes("--check")) {
+		const current = existsSync(OUTPUT_PATH)
+			? readFileSync(OUTPUT_PATH, "utf8")
+			: "";
+		if (current !== content) {
+			console.error(
+				`${OUTPUT_PATH} is out of date. Run 'pnpm run generate:llms-txt' and commit the result.`,
+			);
+			process.exit(1);
+		}
+		console.log(`${OUTPUT_PATH} is up to date.`);
+		return;
+	}
+
+	writeFileSync(OUTPUT_PATH, content, "utf8");
 
 	const pageCount = Array.from(frontmatterCache.keys()).length;
 	const missingCount = Array.from(frontmatterCache.values()).filter(
