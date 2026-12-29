@@ -1,56 +1,151 @@
 ---
 title: Get Started
+description: Verify the OpenZeppelin token packages, issue tokens on a local ledger, and check the holdings that Alice and Bob receive.
 ---
 
-This guide covers the prerequisites and the basic project wiring for building on Canton with OpenZeppelin's Daml packages.
+Issue tokens on a local ledger with OpenZeppelin’s [Token Standard V2](/canton/library/token) packages for Canton. Run a Daml Script example and check the holdings that Alice and Bob receive. You don’t need to start a sandbox or build a separate application.
 
-<Callout type="info">
-  These packages target the Canton 3.4.x baseline and are under active
-  development. Pin exact versions from the package manifests in
-  [`OpenZeppelin/canton-contracts`](https://github.com/OpenZeppelin/canton-contracts)
-  rather than copying version numbers from this page.
-</Callout>
+If you’ve already prepared the examples, [run the issuance script](#issue-tokens-locally) or [choose a guide](#choose-a-guide).
 
 ## Prerequisites
 
-- **JDK 21+**: the Daml toolchain runs on Java. Install any JDK 21 or newer - e.g. OpenJDK or Eclipse Adoptium both work - and make sure `JAVA_HOME` points at it.
-- **DPM (Daml Package Manager)**: Digital Asset's package manager and SDK installer. Install it, then use it to provision the Daml SDK / Canton baseline:
+Install JDK 21 or later and set `JAVA_HOME` to your JDK installation. You’ll need Git, Bash or Zsh, `shasum` and `jq`. The examples also use `tar`, `sed` and `grep`.
+
+If you need [Daml Package Manager (DPM)](https://docs.canton.network/sdks-tools/cli-tools/dpm), install it with `curl`.
 
 ```bash
 curl https://get.digitalasset.com/install/install.sh | sh
-dpm install 3.4.11   # or the baseline pinned in your project's daml.yaml
+export PATH="$HOME/.dpm/bin:$PATH"
 ```
 
-- **A Daml project**: a directory with a `daml.yaml` (single package) or a `multi-package.yaml` (workspace of packages). New to Daml? Start with the [Daml documentation](https://docs.digitalasset.com/) and the [Canton Network overview](https://www.canton.network/).
+Check your tools and install SDK `3.5.8`. The projects target Daml-LF `2.1`.
 
-## Add OpenZeppelin Packages
+```bash
+java -version
+command -v dpm
+dpm version
+dpm install 3.5.8
+```
 
-OpenZeppelin's Canton library is distributed as Daml packages: each primitive is its own DAR, so you add only the ones you need.
+If DPM is missing or `dpm version` fails, check your installation and `PATH`.
 
-<Callout type="warn">
-  Experimental and work in progress. All library packages are version 0.x,
-  unaudited, and not yet a stable public API: interfaces may change before a
-  1.0 release, and they are not intended for production use. They live under
-  [`experiments/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/experiments)
-  in `OpenZeppelin/canton-contracts` and move to `packages/` when they are
-  released.
-</Callout>
+## Use the Released Token DARs
 
-**1. Get the DARs.** The source of truth for production DARs is the [`dars/released/`](https://github.com/OpenZeppelin/canton-contracts/tree/main/dars) directory in `OpenZeppelin/canton-contracts`: it holds immutable DARs copied from tagged GitHub Releases, indexed in `dars/manifest.yaml` with the package IDs and SHA-256 digests operators need for verification and vetting. No production releases have been published yet, so for now build the library packages from source:
+A Daml archive (DAR) contains a compiled package and its dependencies. Use the `1.0.0` DARs in `dars/released/` to skip building the Token library.
+
+From an empty directory, clone the repository and check out the revision used by these guides. It contains the released DARs and their manifest.
 
 ```bash
 git clone https://github.com/OpenZeppelin/canton-contracts.git
-cd canton-contracts
-dpm install
-dpm build --all
+git -C canton-contracts checkout --detach 3943aa42cc3ec97bc8dc711710b38f70bea35354
+git -C canton-contracts rev-parse HEAD
 ```
 
-Library packages live under `experiments/` until their first release, grouped by category (`experiments/access/` for authorization and ownership, `experiments/security/` for operational security, `experiments/token/` for the Token Standard V2 (CIP-112) token and settlement package); released packages will live under `packages/`. Each package's DAR lands in its own `.daml/dist/` directory (for example `experiments/security/pausable-v1/.daml/dist/openzeppelin-pausable-v1-0.1.0.dar`).
+Check that the printed commit matches the revision above and record it. Packages built from a different revision can have different IDs.
 
-**2. Declare them as data-dependencies.** In your project's `daml.yaml`, reference the built DARs under `data-dependencies` (not `dependencies`, which is for the SDK's own libraries):
+### Verify the DARs
+
+From the directory containing `canton-contracts/`, check the three released packages once. The trading example uses [Types](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-types-v1-1.0.0), [Utils](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-utils-1.0.0) and [Templates](https://github.com/OpenZeppelin/canton-contracts/releases/tag/openzeppelin-token-cip112-v1-1.0.0).
+
+```bash
+for dar in canton-contracts/dars/released/openzeppelin-token-cip112-{types-v1,utils,v1}/1.0.0/*.dar
+do
+  shasum -a 256 "$dar"
+  dpm damlc inspect-dar --json "$dar" | jq -r .main_package_id
+done
+```
+
+Compare each file’s SHA-256 hash and main package ID with `sha256` and `main-package-id` in the [DAR manifest](https://github.com/OpenZeppelin/canton-contracts/blob/3943aa42cc3ec97bc8dc711710b38f70bea35354/dars/manifest.yaml#L361). Stop if a value is missing or differs.
+
+## Prepare the Token Examples
+
+Already prepared `token-examples/`? [Choose a guide](#choose-a-guide). If you’re starting here, follow the [shared setup](#prerequisites) through **Verify the DARs** first.
+
+The repository examples expect locally built DARs. From the directory containing `canton-contracts/`, run this block once to copy the `1.0.0` examples and point their `daml.yaml` files at the released DARs. Your clone stays unchanged.
+
+```bash
+(
+  set -eo pipefail
+  mkdir token-examples
+  git -C canton-contracts archive \
+    openzeppelin-token-cip112-v1-1.0.0:examples/token |
+    tar -xf - -C token-examples
+
+  sed -E -i.bak '
+    s#\.\./\.\./\.\./#../../canton-contracts/#
+    s#packages/token/([^/]+)/\.daml/dist/#dars/released/openzeppelin-\1/1.0.0/#
+  ' token-examples/*/daml.yaml
+)
+```
+
+Keep `token-examples/` next to `canton-contracts/` so the paths resolve. Check the copied manifests.
+
+```bash
+grep -c 'canton-contracts/dars/released/' token-examples/*/daml.yaml
+```
+
+Expect three lines with **3** for the trading package and **2** for each custom package.
+
+If a line is missing or a count differs, rename the incomplete `token-examples/` directory to preserve your work. Fix any reported error and rerun the preparation block.
+
+## Issue Tokens Locally
+
+The [issuance script](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml#L191-L208) creates two holdings on a fresh ledger. The administrator [offers to mint tokens](https://github.com/OpenZeppelin/canton-contracts/blob/openzeppelin-token-cip112-v1-1.0.0/examples/token/token-cip112-trading-test/daml/OpenZeppelin/Examples/Token/Cip112/Trading.daml#L73-L92) for each recipient. Each recipient accepts in a separate submission, creating a **holding** that records the amount they own.
+
+From the directory containing `canton-contracts/` and `token-examples/`, run the script.
+
+```bash
+cd token-examples/token-cip112-trading-test
+dpm test --test-pattern demoCreateToken --table-output holdings
+```
+
+Look for `demoCreateToken: ok, 3 active contracts, 6 transactions.` The test checks both balances.
+
+Open `holdings/table-demoCreateToken.html` in the trading package directory. In the `TokenHolding` table, look for two active rows.
+
+| Owner | Instrument | Amount |
+| --- | --- | ---: |
+| Alice | `TOK` | 100 |
+| Bob | `USDX` | 50 |
+
+The third active contract, `TokenRules`, governs both instruments. Alice and Bob received newly issued tokens. The transfer guide shows how to move existing tokens between them.
+
+## Choose a Guide
+
+The guides in this table use the files in `token-examples/`. Each script starts on a fresh ledger, so the balances above won’t carry over.
+
+| Guide | Directory in `token-examples/` |
+| --- | --- |
+| [Issue and Use a Token](/canton/guides/issue-a-token)<br />Transfer 10 TOK from Alice to Bob. | <span className="wrap-anywhere">`token-cip112-trading-test/`</span> |
+| [Build a Token Settlement Workflow](/canton/guides/token-settlement)<br />Settle 10 TOK for 40 USDX. | <span className="wrap-anywhere">`token-cip112-trading-test/`</span> |
+| [Design Custom Token Policies](/canton/guides/customize-a-token)<br />Test pauses and account freezes. | <span className="wrap-anywhere">`token-cip112-custom/`</span> and <span className="wrap-anywhere">`token-cip112-custom-test/`</span> |
+
+The custom example uses Types and Utils with its own templates. The [audit](/canton/security) excludes examples and tests.
+
+With a deployed token and a funded sender, follow [Connect a Token Application to a Wallet](/canton/guides/connect-token-application) to accept a transfer.
+
+To try a swap in a running application, follow [Run the DEX and Verify a Trade](/canton/guides/settle-a-trade). The DEX uses its own Docker setup and test assets.
+
+## Use the Packages in Your Own Project
+
+This optional example shows how to import the released DARs into a Daml application. You’ll create a `TokenRules` contract in a local test and check its administrator. This test doesn’t deploy a registry service.
+
+If you downloaded Types and Templates `1.0.0` separately, you can skip the clone. [Verify the DARs](#verify-the-dars) by replacing the pattern after `for dar in` with the two file paths, each in quotes.
+
+Create the application and test directories. If you cloned the repository, return to the directory containing `canton-contracts/` first.
+
+```bash
+mkdir -p my-app/daml/MyApp my-app-test/daml/MyApp
+```
+
+### Add the DARs to Your Project
+
+Save this file as `my-app/daml.yaml`. Paths are relative to `my-app/`. If you downloaded the DARs separately, replace both paths under `data-dependencies`.
+
+Use `dependencies` for SDK libraries and `data-dependencies` for packages you import. Token Templates provides `TokenRules` and includes Token Types, but importing `RegistryConfig` directly requires the Types DAR.
 
 ```yaml
-sdk-version: 3.4.11
+sdk-version: 3.5.8
 name: my-app
 source: daml
 version: 0.1.0
@@ -58,50 +153,126 @@ dependencies:
   - daml-prim
   - daml-stdlib
 data-dependencies:
-  - ../canton-contracts/experiments/access/access-control-v1/.daml/dist/openzeppelin-access-control-v1-0.1.0.dar
-  - ../canton-contracts/experiments/access/ownable-v1/.daml/dist/openzeppelin-ownable-v1-0.1.0.dar
-  - ../canton-contracts/experiments/security/pausable-v1/.daml/dist/openzeppelin-pausable-v1-0.1.0.dar
+  - ../canton-contracts/dars/released/openzeppelin-token-cip112-types-v1/1.0.0/openzeppelin-token-cip112-types-v1-1.0.0.dar
+  - ../canton-contracts/dars/released/openzeppelin-token-cip112-v1/1.0.0/openzeppelin-token-cip112-v1-1.0.0.dar
 build-options:
   - --target=2.1
 ```
 
-Adjust the paths to wherever you cloned the repo, and pin the exact versions from its package manifests. If you only need one primitive, list only that DAR.
-
-**3. Import and build.** Import the modules you declared and build your project:
+Save the registry definition as `my-app/daml/MyApp/Registry.daml`. The `registry` function builds a `TokenRules` value for an administrator. The test will create the contract.
 
 ```daml
-import OpenZeppelin.PausableV1
+module MyApp.Registry where
+
+import DA.Time (days, hours)
+
+import OpenZeppelin.Token.Cip112.TypesV1 (RegistryConfig (..))
+import OpenZeppelin.Token.Cip112.V1.Registry (TokenRules (..))
+
+registry : Party -> TokenRules
+registry admin = TokenRules with
+  config = RegistryConfig with
+    admin
+    maxTTL = days 7
+    lockGrace = hours 1
 ```
 
+Run `dpm build` in `my-app/`. Look for `Created .daml/dist/my-app-0.1.0.dar`. The test package imports this DAR.
+
+### Test the Integration
+
+Keep `daml-script` in a separate test package. The test imports your application, so its only data dependency is the application DAR. Save this file as `my-app-test/daml.yaml`.
+
+```yaml
+sdk-version: 3.5.8
+name: my-app-test
+source: daml
+version: 0.1.0
+dependencies:
+  - daml-prim
+  - daml-stdlib
+  - daml-script
+data-dependencies:
+  - ../my-app/.daml/dist/my-app-0.1.0.dar
+build-options:
+  - --target=2.1
+```
+
+Save the test as `my-app-test/daml/MyApp/RegistryTest.daml`.
+
+```daml
+module MyApp.RegistryTest where
+
+import DA.Assert ((===))
+import Daml.Script
+import MyApp.Registry (registry)
+
+testLaunch : Script ()
+testLaunch = script do
+  admin <- allocateParty "admin"
+  cid <- submit admin do
+    createCmd (registry admin)
+  Some rules <- queryContractId admin cid
+  rules.config.admin === admin
+```
+
+Run `dpm test` in `my-app-test/`. Look for **`testLaunch: ok`**. The test creates one registry, reads it back by contract ID and checks its administrator. It runs in process and issues no tokens.
+
+## Optional Setup
+
+### Import Additional Modules
+
+Add the Utils DAR if you import its modules directly. For imports such as `Splice.Api.Token.*`, add the corresponding [vendor DAR](https://github.com/OpenZeppelin/canton-contracts/tree/3943aa42cc3ec97bc8dc711710b38f70bea35354/dars/vendor) to `data-dependencies`. Keep the archives from Splice `0.8.3` unchanged. The six `splice-api-token-*` DARs have version `1.0.0` and `splice-token-standard-utils` has version `2.0.0`. Rebuilding can change package IDs and break interoperability.
+
+### Build the Other Packages from Source
+
+Build only the [components](/canton/library) you need. For [Pausable](/canton/library/pausable), build the API first. The utilities depend on its DAR.
+
+Start in the directory that contains your `canton-contracts` clone.
+
 ```bash
-# from your project root, with DPM on PATH
+cd canton-contracts
+dpm install
+DAML_PACKAGE=packages/security/api-pausable-v1 dpm build
+DAML_PACKAGE=packages/security/pausable-utils dpm build
+```
+
+Each build writes a DAR to the package’s `.daml/dist/` directory. If your application imports `OpenZeppelin.Api.PausableV1` and `OpenZeppelin.Pausable.Utils`, add both DARs under `data-dependencies` in `my-app/daml.yaml`. The token examples don’t require Pausable.
+
+```yaml
+  - ../canton-contracts/packages/security/api-pausable-v1/.daml/dist/openzeppelin-api-pausable-v1-0.1.0.dar
+  - ../canton-contracts/packages/security/pausable-utils/.daml/dist/openzeppelin-pausable-utils-0.1.0.dar
+```
+
+To build the entire workspace instead, run `dpm build --all` from `canton-contracts/` after `dpm install`.
+
+### Test Against a Local Ledger
+
+Use the [application and test projects](#use-the-packages-in-your-own-project) from the optional example.
+
+**Terminal 1.** From `my-app/`, start the sandbox with the application DAR.
+
+```bash
+dpm sandbox --static-time --ledger-api-port 6865 --dar .daml/dist/my-app-0.1.0.dar
+```
+
+Wait for **Canton sandbox is ready**. The port can open before the sandbox connects to its synchronizer.
+
+**Terminal 2.** Check that `command -v dpm` and `java -version` work in this shell too. From `my-app-test/`, build the test DAR and submit the script.
+
+```bash
 dpm build
+dpm script --dar .daml/dist/my-app-test-0.1.0.dar \
+  --script-name MyApp.RegistryTest:testLaunch \
+  --ledger-host localhost --ledger-port 6865 --static-time
 ```
 
-Refer to each component's page for the module path to import and the templates and interfaces it exposes:
+Look for **`MyApp.RegistryTest:testLaunch SUCCESS`**. If a script calls `setTime`, use `--static-time` on both commands. The clock only moves forward.
 
-- [Access Control](/canton/library/access-control)
-- [Ownable](/canton/library/ownable)
-- [Pausable](/canton/library/pausable)
+**Run it again.** The sandbox keeps parties and contracts between runs. In `my-app-test/daml/MyApp/RegistryTest.daml`, change `allocateParty "admin"` to `allocateParty "admin-2"`. Repeat both commands in terminal 2 with a fresh party hint for each run.
 
-## Test Against a Local Canton Ledger
+**Stop the sandbox.** Press **Ctrl+C** in terminal 1. This clears the in-memory ledger.
 
-Daml Script tests run in-memory by default, but you can point the same scripts at a real local Canton ledger over gRPC, which is useful for validating time semantics, party visibility, and DAR uploads before targeting a shared network:
+### Check Participant Vetting
 
-```bash
-# start a local sandbox with your DAR uploaded
-dpm sandbox --dar .daml/dist/<your-package>.dar
-
-# run a script against it over the Ledger API
-dpm script --dar .daml/dist/<your-package>.dar \
-  --script-name My.Module:myScript \
-  --ledger-host localhost --ledger-port 6865
-```
-
-If your scripts control ledger time with `setTime`, start the sandbox with `--static-time` and pass `--static-time` to `dpm script` as well: both default to wall-clock time, and ledger time only moves forward.
-
-## Explore Further
-
-- The **[Settlement (CIP-112)](/canton/settlement)** primitive shows how to compose the library into an atomic, value-moving settlement flow.
-- The **[Reference Implementations](/canton/reference-implementations)** walk through complete application blueprints built on these pieces.
-- The [Canton Improvement Proposals (CIPs)](https://github.com/canton-foundation/cips) repository holds the ecosystem standards these packages align with.
+Before deployment, check vetting for the main package and all dependency IDs in the manifest’s `package-ids`. The local test does not check participant vetting.
