@@ -131,8 +131,10 @@ Registration is one-shot: a second [register] for the same `accountId` is reject
 Before any on-chain call, a wallet derives its own id with the pure [computeAccountId] circuit (no proof needed):
 
 ```ts
-const accountId = Token_computeAccountId(secretKey);
+const accountId = pureCircuits.computeAccountId(secretKey);
 ```
+
+`pureCircuits` comes from the compiled contract, which re-exports `computeAccountId` as the [Usage](#usage) contract does.
 
 The id is global: the same secret produces the same `accountId` in every module that derives it this way
 (`Utils_computeAccountId` is the shared implementation).
@@ -155,8 +157,11 @@ The amount is not disclosed. Self-transfer is rejected.
 ### How a recipient learns of incoming funds
 
 The on-chain balance ciphertext is exponential ElGamal (it encrypts `g^value`), so a wallet cannot cheaply decrypt it.
-Instead the wallet scans its own `_memos` list off-chain, decrypts each new entry directly with its encryption secret
-(no discrete-log search and no bounded-value table), and adds the amounts to a local plaintext cache.
+Instead the wallet scans its own `_memos` list off-chain and adds each new amount to a local plaintext cache.
+It decrypts an entry with
+`EcdhMask.decrypt(memo, ElGamal.secretToScalar(encryptionSecret), pad(32, "OZ_CFT_ecdh_memo_v1"))`,
+with no discrete-log search and no bounded-value table.
+An escrow entry's `ownerMemo` decrypts the same way under the tag `pad(32, "OZ_CFT_escrow_owner_v1")`.
 
 Memos record credits only. Debits (sends, approvals, burns) move value with no memo, so summing memos overcounts an account
 that has ever spent. The wallet's running cache, not memo replay, is the authoritative balance,
@@ -184,9 +189,10 @@ The call takes the caller's view of its credit counter and is rejected if a cred
 so a memo the wallet has not yet seen is never discarded.
 
 <Callout type='warn'>
-  Clearing memos is destructive. Spending requires proving the balance plaintext, and the plaintext can only be
-  reconstructed from the memos or from the wallet's cache. Clear only memos already folded into a durable, backed-up cache;
-  otherwise the balance becomes unspendable, not merely undisplayable.
+  Clearing memos is destructive. Spending requires proving the balance plaintext, and replaying memos rebuilds that
+  plaintext only for an account that has never sent, approved, or burned. After the first debit the wallet's cache is the
+  source of truth, with or without memos. Keep the cache in durable, backed-up storage and clear only memos already
+  folded into it. A balance whose plaintext is lost is unspendable, not merely undisplayable.
 </Callout>
 
 ## Approvals and escrow
@@ -273,6 +279,8 @@ The following contract composes the token with the public-supply extension and [
 pairing every supply change with its accounting block and restricting `mint` to the contract owner.
 It re-exports the module's ledger so wallets can read ciphertexts and memos off chain,
 and it exposes the conserving surface plus gated supply wrappers.
+The full surface may exceed a network's per-transaction byte budget. Confirm it deploys on the target network,
+or drop the operations you do not need (see [Known limitations](#known-limitations)).
 
 ```typescript
 pragma language_version >= {{compact_language_version}};
@@ -413,11 +421,17 @@ A wallet integrating this contract typically:
 4. Supplies, through its witnesses, the account secret, the encryption secret, the cached plaintext for whichever ciphertext
    the circuit asks about, and a fresh seed on every call.
 5. After a partial `transferFrom` against an allowance it granted, decrypts the escrow entry's `ownerMemo` to learn the remainder.
+6. As a spender, learns the approved amount from the owner off-chain, since the entry carries no memo the spender can read.
+   It caches that amount under `spenderCt`, and after each of its own spends caches the reduced amount under the new `spenderCt`.
 
 ## Known limitations
 
 * Two credits to the same recipient in the same block conflict, because each credit reads and advances the recipient's
   credit counter. Credits to one account serialize.
+* A credit that lands first also invalidates the recipient's in-flight [sweep] and [clearMemos], and a [sweep] that lands first
+  invalidates in-flight credits to that account. Every operation that changes one account's spendable balance
+  ([transfer], [_move], [approve], [_burn], [sweep]) serializes. A transaction that loses a race fails and must be
+  re-proven against the new state.
 * Anyone can append memos to any registered account by sending it dust, and only the account owner can prune the list.
 * The value circuits are large. A deployment that exposes the full surface may exceed a network's per-transaction byte budget;
   confirm deployability against the target network and expose only the operations the contract needs.

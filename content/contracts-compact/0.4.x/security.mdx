@@ -64,7 +64,8 @@ export circuit doSomethingBeforeInitialized(): [] {
 }
 
 export circuit setFieldAfterDeployment(f: Field): [] {
-  // Initialize so the circuit cannot be called again
+  // Initialize so the circuit cannot be called again.
+  // Anyone can make this first call. Gate it when the value matters.
   Initializable_initialize();
   _fieldAfterDeployment = disclose(f);
 }
@@ -231,7 +232,11 @@ As with Allowlist, this is the right posture for transparent or public-graph ass
 
 ### Usage
 
-The following example lets the owner freeze accounts, and refuses transfers to a frozen recipient:
+The following example lets the owner freeze accounts, and refuses transfers from or to a frozen account.
+`FungibleToken_transfer` derives the sender inside the module, where the contract cannot check it.
+The example therefore derives the caller's identifier from its own `wit_AccountSK` witness, checks it,
+and moves the tokens from that same identifier with `FungibleToken__transfer`.
+Any other entry point that moves tokens, such as `transferFrom`, needs the same checks:
 
 ```ts
 // FreezableToken.compact
@@ -245,6 +250,11 @@ import "./node_modules/@openzeppelin/compact-contracts/access/Ownable"
   prefix Ownable_;
 import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken"
   prefix FungibleToken_;
+import "./node_modules/@openzeppelin/compact-contracts/utils/Utils"
+  prefix Utils_;
+
+// The caller's 32-byte secret key.
+witness wit_AccountSK(): Bytes<32>;
 
 constructor(
   initialOwner: Either<Bytes<32>, ContractAddress>,
@@ -274,8 +284,11 @@ export circuit isBlocked(account: Bytes<32>): Boolean {
 // The implementing contract decides where the gate applies.
 export circuit transfer(to: Either<Bytes<32>, ContractAddress>, value: Uint<128>): Boolean {
   assert(to.is_left, "FreezableToken: recipient must be an account identifier");
+  const caller = Utils_computeAccountId(wit_AccountSK());
+  Blocklist_assertNotBlocked(caller);
   Blocklist_assertNotBlocked(to.left);
-  return FungibleToken_transfer(to, value);
+  FungibleToken__transfer(left<Bytes<32>, ContractAddress>(caller), to, value);
+  return true;
 }
 ```
 

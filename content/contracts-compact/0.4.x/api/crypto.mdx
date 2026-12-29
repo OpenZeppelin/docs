@@ -42,9 +42,7 @@ so casting at a call site would silently accept an out-of-range scalar the typed
   kind="struct"
   id="ElGamal-Ciphertext"
 >
-  Single-receiver ElGamal ciphertext over Jubjub.
-    c1 = g^r
-    c2 = pk^r * m   (lifted: m = g^v)
+  Single-receiver ElGamal ciphertext over Jubjub: `c1 = g^r` and `c2 = pk^r * m` (lifted: `m = g^v`).
 </APIItemCompact>
 
 ### Ledger [toc] [#ElGamal-Ledger]
@@ -67,8 +65,8 @@ None.
   kind="pure"
   modulePrefix="ElGamal"
 >
-  Maps a 32-byte secret to a valid Jubjub scalar. See the
-  module-level hash-to-scalar note for why `degradeToTransient` is required.
+  Maps a 32-byte secret to a valid Jubjub scalar. `degradeToTransient` truncates the hash to 31 bytes,
+  which keeps the result in range; see [Keys and randomness](../crypto#keys-and-randomness).
 
   Domain separation here is load-bearing, not cosmetic. This output is
   the private key protecting every ciphertext held under an account. Public
@@ -152,10 +150,10 @@ None.
 
   <Callout type='info'>
     `m` (like `pk`) is constrained into the prime-order subgroup by the
-    runtime (see the module-level subgroup note), so no in-circuit membership
+    runtime (see [Jubjub facts](../crypto#jubjub-facts-a-consumer-must-respect)), so no in-circuit membership
     check is performed. `pk` is asserted non-identity and `r` non-zero — the
-    two inputs that would zero the mask and expose `m` (see the weak-keys and
-    randomness notes). Decrypting `m` is only feasible when it is a known or
+    two inputs that would zero the mask and expose `m` (see
+    [Keys and randomness](../crypto#keys-and-randomness)). Decrypting `m` is only feasible when it is a known or
     small-exponent point; the caller owns that concern (the lifted [encrypt](#ElGamal-encrypt)
     bounds it via the discrete-log range).
   </Callout>
@@ -257,7 +255,7 @@ None.
 
   <Callout type='info'>
     `k` MUST be a valid Jubjub scalar (less than the subgroup order);
-    larger values fault `ecMul` (see the module-level hash-to-scalar note). The
+    larger values fault `ecMul` (see [Jubjub facts](../crypto#jubjub-facts-a-consumer-must-respect)). The
     caller also remains responsible for the discrete-log bound — `k * v` must
     stay within the range a recovery search can clear.
   </Callout>
@@ -515,14 +513,15 @@ None.
 >
   Encrypts `value` to `recipientPk` under ephemeral scalar `e`.
 
-  <Callout type='info'>
-    `e` MUST be fresh per call (see the module freshness precondition).
+  <Callout type='warn'>
+    `e` MUST be secret and unique per ciphertext. The circuit cannot check either;
+    see [EcdhMask](../crypto#ecdhmask).
   </Callout>
 
   Requirements:
 
   * `recipientPk` is not the identity point.
-  * `e` is non-zero, a valid Jubjub scalar (`< ℓ`), secret, and fresh per call.
+  * The ephemeral point `g^e` is not the identity point, which rejects `e = 0`.
 </APIItemCompact>
 
 #### decrypt [toc] [#EcdhMask-decrypt]

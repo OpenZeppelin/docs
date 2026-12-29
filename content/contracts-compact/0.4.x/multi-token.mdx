@@ -50,19 +50,18 @@ balanceOfBatch_10(
 
 Since this module does not offer mint or transfer batching, balance batching is also not included at this time.
 
-* **Introspection** - Compact currently cannot support contract-to-contract queries for introspection.
+* **Introspection** - The module does not support contract-to-contract queries for introspection.
 [ERC165] (or an equivalent thereof) is NOT included in the contract.
 * **Safe transfers** - The lack of an introspection mechanism means safe transfers of any kind can not be supported.
 
 ## Contract-to-contract calls
 
-Contract-to-contract calls are currently not supported in the Compact language.
-Due to this limitation, the current iteration of MultiToken disallows transfers and mints to the `ContractAddress` type.
+MultiToken does not support contract-to-contract calls yet, so it disallows transfers and mints to the `ContractAddress` type.
 Transferring tokens to a contract may result in those tokens being locked forever.
 The MultiToken module, however, does provide `unsafe` circuit variants for users who wish to experiment with sending tokens to contracts.
 
 <Callout type='warn'>
-The `unsafe` circuits will eventually be deprecated after Compact supports contract-to-contract calls—meaning
+The `unsafe` circuits will eventually be deprecated once the module supports contract-to-contract calls.
 `transferFrom`, `_mint`, etc. are planned to eventually allow the recipients to be of the `ContractAddress` type.
 </Callout>
 
@@ -85,7 +84,11 @@ What the caller holds privately:
 * The 32-byte `secretKey`. It never reaches the ledger; only its hash does.
 
 A transfer discloses the sender, the recipient, the token id, and the amount, because the balance map is updated with those values.
+A transfer made by an operator also discloses the operator's account identifier.
 An operator approval discloses the caller's identifier, the operator, and the flag.
+
+Balances are read and rewritten in place, so two transactions that debit or credit the same `id` for the same account conflict.
+The first to land wins, and the other must be re-proven against fresh state.
 
 Because the identifier is `H(secretKey)` with no per-deployment salt, the same key produces the same identity in every contract.
 Users who want cross-contract unlinkability can use a different secret key per contract at the wallet layer.

@@ -47,13 +47,12 @@ interface standard at this time.
 
 ## Contract-to-contract calls
 
-Contract-to-contract calls are currently not supported in the Compact language.
-Due to this limitation, the current iteration of NonFungibleToken disallows transfers and mints to the `ContractAddress` type.
+NonFungibleToken does not support contract-to-contract calls yet, so it disallows transfers and mints to the `ContractAddress` type.
 Transferring tokens to a contract may result in those tokens being locked forever.
 The NonFungibleToken module, however, does provide `unsafe` circuit variants for users who wish to experiment with sending tokens to contracts.
 
 <Callout type='warn'>
-The `unsafe` circuits will eventually be deprecated after Compact supports contract-to-contract calls—meaning
+The `unsafe` circuits will eventually be deprecated once the module supports contract-to-contract calls.
 `_transfer`, `_mint`, etc. are planned to eventually allow the recipients to be of the `ContractAddress` type.
 </Callout>
 
@@ -75,8 +74,12 @@ What the caller holds privately:
 
 * The 32-byte `secretKey`. It never reaches the ledger; only its hash does.
 
-A transfer discloses the token id, the previous owner, and the recipient, because the owner and balance maps are updated with those values.
-A single-token approval discloses the token id and the approved account; an operator approval discloses the caller's identifier, the operator, and the flag.
+A transfer discloses the token id, the previous owner, the recipient, and the caller's account identifier,
+because the owner and balance maps are updated and the caller is checked against the owner and approval maps.
+A single-token approval discloses the token id, the approved account, and the caller's identifier; an operator approval discloses the caller's identifier, the operator, and the flag.
+
+Balances are read and rewritten in place, so two transactions that debit or credit the same account conflict,
+even for different token ids. The first to land wins, and the other must be re-proven against fresh state.
 
 Because the identifier is `H(secretKey)` with no per-deployment salt, the same key produces the same identity in every contract.
 Users who want cross-contract unlinkability can use a different secret key per contract at the wallet layer.

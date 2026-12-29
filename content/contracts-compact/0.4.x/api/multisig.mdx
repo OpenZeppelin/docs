@@ -35,8 +35,8 @@ The page covers the following modules:
 import "./node_modules/@openzeppelin/compact-contracts/multisig/Signer"<Bytes<32>>;
 ```
 
-`Signer<T>` is generic over the signer identity type `T`, chosen at import time (for example `Bytes<32>`, `JubjubPoint`, or `Either<ZswapCoinPublicKey, ContractAddress>`).
-The module never resolves the caller; the consuming contract passes an identity in.
+`Signer<T>` is generic over the signer identity type `T`, chosen at import time (for example `Bytes<32>` or `JubjubPoint`).
+The module never resolves the caller; the consuming contract passes a validated identity in.
 It has no `initialize`: the consuming contract registers signers with [_addSigner](#Signer-_addSigner) and sets the threshold with [_changeThreshold](#Signer-_changeThreshold) or [_setThreshold](#Signer-_setThreshold).
 
 ---
@@ -732,6 +732,10 @@ None.
   Returns the full proposal data. The returned `status` is the stored stage,
   so an `Active` entry may already be past its `expiry`.
   Prefer [getProposalStatus](#ProposalManager-getProposalStatus) when the effective status is what is wanted.
+
+  Requirements:
+
+  * Proposal with `id` must have been created.
 </APIItemCompact>
 
 #### getProposalRecipient [toc] [#ProposalManager-getProposalRecipient]
@@ -742,6 +746,10 @@ None.
   modulePrefix="ProposalManager"
 >
   Returns the recipient of a proposal.
+
+  Requirements:
+
+  * Proposal with `id` must have been created.
 </APIItemCompact>
 
 #### getProposalAmount [toc] [#ProposalManager-getProposalAmount]
@@ -752,6 +760,10 @@ None.
   modulePrefix="ProposalManager"
 >
   Returns the amount of a proposal.
+
+  Requirements:
+
+  * Proposal with `id` must have been created.
 </APIItemCompact>
 
 #### getProposalColor [toc] [#ProposalManager-getProposalColor]
@@ -762,6 +774,10 @@ None.
   modulePrefix="ProposalManager"
 >
   Returns the token color of a proposal.
+
+  Requirements:
+
+  * Proposal with `id` must have been created.
 </APIItemCompact>
 
 #### getProposalStatus [toc] [#ProposalManager-getProposalStatus]
@@ -895,6 +911,8 @@ None.
   <Callout type='warn'>
     Every deposit of a color replaces the coin that [_send](#ShieldedTreasury-_send) reads for that
     color, so a deposit that lands first invalidates every pending `_send` of it.
+    A `_send` or another `_deposit` of that color that lands first invalidates a
+    pending `_deposit` the same way.
     A consumer that exposes `_deposit` without access control lets any depositor
     delay authorized sends for as long as they keep depositing; the sends must
     then be re-proven. No funds are lost.
@@ -935,11 +953,11 @@ None.
   so would double-spend the recorded coin).
 
   <Callout type='info'>
-    The returned `ShieldedSendResult` carries the sent and change coins
-    in plaintext, so sinking it (returning it from an entry point, writing it
-    to ledger, passing it cross-contract) discloses them. `_coins` publishes only
-    the retained change coin, and nothing at all when the send leaves no change,
-    so the sent coin's plaintext is disclosed beyond anything in public state.
+    The returned `ShieldedSendResult` holds the sent and change coins in plaintext.
+    Returning it from an entry point is safe: it stays with the caller.
+    Writing it to the ledger publishes both coins. The compiler does not warn,
+    because `_send` already wraps its inputs in `disclose`.
+    `_coins` already publishes the retained change coin, but not the sent coin.
   </Callout>
 
   A self-addressed coin is auto-received by `sendShielded` but never recorded in `_coins`,
@@ -1078,16 +1096,10 @@ None.
   received/sent accounting is tracked on the ledger.
 
   <Callout type='warn'>
-    The returned `ShieldedSendResult` holds the sent and change coins
-    in plaintext (`nonce`, `color`, `value`). Consuming it in-circuit is safe
-    (passing `result.change` to `sendImmediateShielded`, for instance). Returning
-    it from your entry point, writing it to ledger, or passing it to another
-    contract publishes those coin details, including the amount left over from
-    the coin that was spent. Note the compiler will NOT stop you: the
-    `disclose` calls below clear the witness taint, so such a return compiles
-    with no `disclose` of your own and no marker at the disclosure site. If you
-    do not need in-circuit change handling, ignore the result. The change is
-    recoverable off-chain from the transaction's private proving state.
+    The returned `ShieldedSendResult` holds the sent and change coins in plaintext.
+    Returning it from an entry point is safe: it stays with the caller.
+    Writing it to the ledger publishes both coins. The compiler does not warn,
+    because `_send` already wraps its inputs in `disclose`.
   </Callout>
 
   <Callout type='info'>
@@ -1157,7 +1169,8 @@ None.
   <Callout type='warn'>
     Every non-zero deposit of a color rewrites the `_balances` entry that
     [_send](#UnshieldedTreasury-_send) reads, so a deposit that lands first invalidates every pending
-    `_send` of that color.
+    `_send` of that color. A `_send` or another non-zero `_deposit` of that color that lands
+    first invalidates a pending `_deposit` the same way. A zero-value deposit invalidates nothing.
     A consumer that exposes `_deposit` without access control lets any depositor
     delay authorized sends for as long as they keep depositing; the sends must
     then be re-proven. No funds are lost.
@@ -1251,6 +1264,8 @@ Whoever knows a deposited coin can find the drain that spends it, recover the dr
 >
   Commitment to the `(parent, opSecret)` pair, `H(pad(32, "ForwarderPrivate:commitment") || parent || opSecret)`, published in place of the parent itself.
   The parent key alone is not secret, so `opSecret` supplies the hiding: without it a candidate parent could be hashed and matched against this value.
+  Generate `opSecret` as 32 bytes from a cryptographically secure random source: anyone who guesses it and knows the parent key
+  can confirm the parent and call [_drain](#ForwarderPrivate-_drain).
   Immutable after initialization.
 </APIItemCompact>
 
@@ -1262,8 +1277,8 @@ Whoever knows a deposited coin can find the drain that spends it, recover the dr
   id="ForwarderPrivate-_isInitialized"
 >
   Initialization flag, tracked per-module to avoid the compiler's
-  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See the
-  Initializable module for rationale.
+  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See
+  [Initializable](./security#Initializable) for rationale.
 </APIItemCompact>
 
 ### Witnesses [toc] [#ForwarderPrivate-Witnesses]
@@ -1415,8 +1430,8 @@ import "./node_modules/@openzeppelin/compact-contracts/multisig/ForwarderShielde
   id="ForwarderShielded-_isInitialized"
 >
   Initialization flag, tracked per-module to avoid the compiler's
-  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See the
-  Initializable module for rationale.
+  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See
+  [Initializable](./security#Initializable) for rationale.
 </APIItemCompact>
 
 ### Witnesses [toc] [#ForwarderShielded-Witnesses]
@@ -1518,8 +1533,8 @@ import "./node_modules/@openzeppelin/compact-contracts/multisig/ForwarderUnshiel
   id="ForwarderUnshielded-_isInitialized"
 >
   Initialization flag, tracked per-module to avoid the compiler's
-  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See the
-  Initializable module for rationale.
+  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See
+  [Initializable](./security#Initializable) for rationale.
 </APIItemCompact>
 
 ### Witnesses [toc] [#ForwarderUnshielded-Witnesses]
@@ -1690,7 +1705,7 @@ None.
   `contractAddress` is `kernel.self()`, so a signature authorizes exactly one operation on one instance.
   Approvals are checked by [assertApprovals](#Secp256k1EcdsaMultisig-assertApprovals).
   The spend goes through [ShieldedTreasuryStateless _send](#ShieldedTreasuryStateless-_send);
-  read its warning on the returned `ShieldedSendResult` before returning it from an entry point.
+  read its warning on the returned `ShieldedSendResult` before writing it to the ledger.
 
   <Callout type='info'>
     `to` must be a `ShieldedUser`. A contract-addressed coin would be
@@ -1818,7 +1833,7 @@ It requires ZKIR v3, and implementing contracts MUST NOT import `Signer` or `Sec
   id="NativeShieldedTokenIssuer-_derivedNonceCounter"
 >
   The counter that feeds coin nonces, separate from `_counter`.
-  Re-exported from `NativeShieldedTokenDerivedNonce` as `_counter`, renamed because this module's replay counter owns that name.
+  It is the `_counter` of `NativeShieldedTokenDerivedNonce`, re-exported as `_derivedNonceCounter` because this module's replay counter owns the name `_counter`.
 </APIItemCompact>
 
 #### _instanceSalt [toc] [#NativeShieldedTokenIssuer-_instanceSalt]
@@ -1993,8 +2008,9 @@ None.
   can test a candidate recipient against the coin commitment.
 
   <Callout type='info'>
-    The returned coin info is the only copy available to the
-    recipient; deliver it out of band.
+    The returned coin info may be the only copy available to the recipient. midnight-js
+    encrypts the output only when it can resolve the recipient's encryption key (its own, or one supplied in
+    `additionalCoinEncPublicKeyMappings`). Otherwise deliver the info out of band.
   </Callout>
 
   Requirements:
@@ -2056,8 +2072,9 @@ None.
   Returns the refund coin, or `none` if the coin was burned in full.
 
   <Callout type='info'>
-    The returned refund coin info is the only copy available to
-    `refundTo`; deliver it out of band.
+    The returned refund coin info may be the only copy available to `refundTo`. midnight-js
+    encrypts the output only when it can resolve the recipient's encryption key (its own, or one supplied in
+    `additionalCoinEncPublicKeyMappings`). Otherwise deliver the info out of band.
   </Callout>
 
   <Callout type='warn'>

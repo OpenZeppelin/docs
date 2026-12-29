@@ -33,8 +33,8 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
   id="FungibleToken-_isInitialized"
 >
   Initialization flag, tracked per-module to avoid the compiler's
-  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See the
-  Initializable module for rationale.
+  shared transitive-dependency state bug (LFDT-Minokawa/compact#270). See
+  [Initializable](./security#Initializable) for rationale.
 </APIItemCompact>
 
 #### _balances [toc] [#FungibleToken-_balances]
@@ -312,7 +312,8 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
   modulePrefix="FungibleToken"
 >
   Moves `value` tokens from `fromAddress` to `to` using the allowance mechanism.
-  `value` is the deducted from the caller's allowance.
+  `value` is deducted from the caller's allowance.
+  An allowance of `2^128 - 1` is treated as infinite and is left unchanged.
 
   <Callout type='info'>
     Transfers to contract addresses are currently disallowed until contract-to-contract
@@ -405,7 +406,8 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
   modulePrefix="FungibleToken"
   stackParams="true"
 >
-  Unsafe variant of [transferFrom](#FungibleToken-transferFrom) which allows transfers to contract addresses.
+  Unsafe variant of [_transfer](#FungibleToken-_transfer) which allows transfers to contract addresses.
+  It checks neither the caller nor an allowance, so the implementing contract must gate it.
 
   <Callout type='warn'>
     Transfers to contract addresses are considered unsafe because contract-to-contract
@@ -417,6 +419,7 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
 
   * Contract is initialized.
   * `fromAddress` is not the zero address.
+  * `fromAddress` must have a balance of at least `value`.
   * `to` is not the zero address.
 </APIItemCompact>
 
@@ -442,6 +445,7 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
   * Contract is initialized.
   * `account` is not a ContractAddress.
   * `account` is not the zero address.
+  * Total supply plus `value` does not exceed the `Uint<128>` maximum.
 </APIItemCompact>
 
 #### _unsafeMint [toc] [#FungibleToken-_unsafeMint]
@@ -464,6 +468,7 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
 
   * Contract is initialized.
   * `account` is not the zero address.
+  * Total supply plus `value` does not exceed the `Uint<128>` maximum.
 </APIItemCompact>
 
 #### _burn [toc] [#FungibleToken-_burn]
@@ -522,7 +527,7 @@ import "./node_modules/@openzeppelin/compact-contracts/token/FungibleToken";
   stackParams="true"
 >
   Updates `owner`'s allowance for `spender` based on spent `value`.
-  Does not update the allowance value in case of infinite allowance.
+  An allowance of `2^128 - 1` is treated as infinite and is not updated. A zero `value` is a no-op.
 
   Requirements:
 

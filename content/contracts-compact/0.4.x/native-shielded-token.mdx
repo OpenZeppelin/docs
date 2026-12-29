@@ -101,7 +101,7 @@ the metadata, and the mint and burn logic. They differ only in where the domain 
   and forwarded to every core operation, so no circuit takes a domain parameter and a caller cannot misuse one.
 * [NativeShieldedTokenFamily] issues many token types from one contract. Every circuit takes a `domain` parameter,
   and `tokenType(domain, kernel.self())` discriminates the types.
-  Midnight has no contract-to-contract calls and no way for a contract to deploy another,
+  A contract cannot deploy another contract,
   so a protocol that issues many related tokens (one liquidity-share token per pair, for instance)
   must do so from a single contract. Metadata is family-wide; per-type identity belongs in the consumer's own state.
 
@@ -140,8 +140,9 @@ With a secret, cryptographically random nonce the mint is recipient-private.
 If you do not want to manage nonces, compose [NativeShieldedTokenDerivedNonce] and pass its [_deriveNonce] output,
 at the cost of making those mints recipient-public (see below).
 
-The modules include no access control. Gate `_mint` and `_mintToSelf` with an access-control module
-following the [Module/Contract Pattern]; exposing them as-is lets anyone mint.
+The modules include no access control. Gate `_mint`, `_mintToSelf`, and `_burnFromSelf` with an access-control module
+following the [Module/Contract Pattern]. Exposed as-is, the first two let anyone mint, and the third lets anyone burn
+the coins the contract holds. `_burn` spends only a coin the caller pays in; gate it when your policy restricts who may burn.
 
 ## Burning and change
 
@@ -177,14 +178,15 @@ under the same domain for the family. The three getters carry different guarante
 * [totalBurned] is a lower bound. A holder can send coins to the burn address without calling the contract, and those burns are invisible.
 * [totalSupply] is `totalMinted - totalBurned`, an upper bound on circulating supply.
 
-`_addBurned` enforces `burned <= minted`, so an unpaired, duplicate, or wrong-domain burn reverts instead of pushing
-the supply negative. Nothing catches drift on the mint side: a missing `_addMinted` undercounts, after which
+`_addBurned` rejects a call that would take a domain's burned total above its minted total, so the supply never goes negative.
+A duplicate, unpaired, or wrong-domain `_addBurned` that still fits under the minted total is accepted and understates
+`totalSupply`. Nothing catches drift on the mint side: a missing `_addMinted` undercounts, after which
 `_addBurned` rejects legitimate burns, and a duplicate `_addMinted` lets burns exceed what was minted.
 The pairing is an invariant of the consuming contract.
 
 <Callout type='warn'>
 Composing a supply extension makes contract-mediated burn amounts public: the `_addBurned` write is what puts the
-burned amount into the public transcript. Mint amounts are already public through the shielded-mint effect, so
+burned amount into the public transcript. The family extension also publishes the burned token's `domain`. Mint amounts are already public through the shielded-mint effect, so
 `_addMinted` adds accounting, not disclosure. Compose supply tracking only when on-chain auditability is worth more
 than burn-amount privacy.
 </Callout>
@@ -305,7 +307,9 @@ export circuit tokenColor(): Bytes<32> {
 The owner is identified by a commitment, not a key. Before deploying, compute
 `ownerId = _computeOwnerId(pk, secretNonce)` off-chain, where `pk` is the coin public key the owner's wallet
 will supply as `ownPublicKey()` and `secretNonce` is fresh random bytes the owner keeps private.
-The contract cannot check this value at deploy time; any other value leaves the contract with no usable owner and no recovery.
+`instanceSalt` is fresh random bytes per deployment. `initialize` rejects zero, and with a reused salt the same `ownerId`
+produces the same owner commitment in both contracts.
+The contract cannot check `ownerId` at deploy time; any other value leaves the contract with no usable owner and no recovery.
 Every owner transaction then proves knowledge of the pair: the wallet supplies the coin public key, and the
 [wit_secretNonce] witness (inherited from [ZOwnablePK]) supplies the nonce.
 The TypeScript witness implementations in the library repository are test-only and are not published;
@@ -319,11 +323,20 @@ encryption key (its own, or one supplied in `additionalCoinEncPublicKeyMappings`
 `initialize` writes sealed fields, so it belongs in the constructor and must not be exposed as a post-deploy circuit.
 `transferOwnership` is one step and `renounceOwnership` stops minting and burning forever.
 
+At most one `mint` lands per block, because each mint reads and rewrites `_totalMinted`.
+Burns only read owner state, so they commute with each other and with one mint.
+`transferOwnership` and `renounceOwnership` rewrite the owner commitment and conflict with every owner-gated call in the same block.
+A transaction that loses a race fails and must be re-proven against the new state.
+
+The Contract Maintenance Authority can replace any circuit's verifier key, so it sits above the owner and should not be a single key.
+
 ### A token family with supply tracking and derived nonces
 
 This contract issues one token type per `domain`, counts supply per domain, and lets the owner mint without
 managing nonces. Burns are open to any holder, since a holder can always burn by sending to the burn address directly;
 routing burns through the contract keeps `totalBurned` closer to the truth.
+The example leaves out ownership transfer, the `_computeOwnerId` export, and the metadata getters.
+A deployable contract adds them as the preset example above does.
 
 ```typescript
 pragma language_version >= {{compact_language_version}};
@@ -360,7 +373,7 @@ export circuit mint(domain: Bytes<32>, recipient: ZswapCoinPublicKey, amount: Ui
 }
 
 // Any holder. `coin` is paid into the transaction by the caller's wallet;
-// the change, if any, goes to `refundTo`. Publishes `amount`.
+// the change, if any, goes to `refundTo`. Publishes `domain` and `amount`.
 export circuit burn(
   domain: Bytes<32>,
   coin: ShieldedCoinInfo,
@@ -381,5 +394,7 @@ export circuit totalSupply(domain: Bytes<32>): Uint<128> {
 }
 ```
 
-A `mint` and a `burn` under the same `domain` both touch that domain's supply entry, so only one of them lands per block;
-operations on different domains do not conflict.
+Every `mint` advances and reads the single derived-nonce counter, so at most one `mint` lands per block across all domains.
+A `burn` reads its domain's minted total and rewrites its burned total, so it fails if a `mint` or another `burn` on the
+same domain lands first. Burns on different domains do not conflict.
+A transaction that loses the race fails and must be re-proven.

@@ -38,13 +38,12 @@ nevertheless, there are no means of enforcing that all circuits are provided.
 
 ## Contract-to-contract calls
 
-Contract-to-contract calls are currently not supported in the Compact language.
-Due to this limitation, the current iteration of FungibleToken disallows transfers and mints to the `ContractAddress` type.
+FungibleToken does not support contract-to-contract calls yet, so it disallows transfers and mints to the `ContractAddress` type.
 Transferring tokens to a contract may result in those tokens being locked forever.
 The FungibleToken module, however, does provide `unsafe` circuit variants for users who wish to experiment with sending tokens to contracts.
 
 <Callout type='warn'>
-The `unsafe` circuits will eventually be deprecated after Compact supports contract-to-contract calls—meaning
+The `unsafe` circuits will eventually be deprecated once the module supports contract-to-contract calls.
 `transfer`, `_mint`, etc. are planned to eventually allow the recipients to be of the `ContractAddress` type.
 </Callout>
 
@@ -67,7 +66,12 @@ What the caller holds privately:
 * The 32-byte `secretKey`. It never reaches the ledger; only its hash does.
 
 A transfer discloses the caller's account identifier, the recipient, and the amount, because the balance map is updated with those values.
+A `transferFrom` also discloses the spender's account identifier, because the allowance map is read and updated under it.
 An approval discloses the owner's identifier, the spender, and the allowance.
+
+Balances are read and rewritten in place, so two transactions that debit or credit the same account conflict.
+The first to land wins, and the other must be re-proven against fresh state.
+Mints and burns also conflict with each other on `_totalSupply`.
 
 Because the identifier is `H(secretKey)` with no per-deployment salt, the same key produces the same identity in every contract.
 Users who want cross-contract unlinkability can use a different secret key per contract at the wallet layer.

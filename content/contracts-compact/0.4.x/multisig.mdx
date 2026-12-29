@@ -66,13 +66,14 @@ and supplies its own authorization policy on top.
 The package also ships two presets, modules that compose these into a ready-made ECDSA policy; see [Presets](#presets).
 
 None of the multisig modules declares a witness.
-Every input is a circuit parameter, so what reaches the public ledger is decided by the `disclose` calls inside each circuit.
+Every input is a circuit parameter. A `disclose` call only permits a value to leave the proof;
+what becomes public depends on the ledger write or token primitive that consumes it.
 The sections below name what each module publishes.
 
 <Callout type='info'>
-  `Secp256k1EcdsaMultisig`, the presets, and the contracts in the [examples directory] require ZKIR v3 (`--feature-zkir-v3`):
+  `Secp256k1EcdsaMultisig`, the presets, and the two preset contracts in the [examples directory] require ZKIR v3 (`--feature-zkir-v3`):
   the `Secp256k1` types and `keccak256` are unavailable on the v2 backend.
-  The library's `compile:multisig` script passes the flag for the whole directory, but the other multisig modules do not need it.
+  The library's `compile:multisig` script passes the flag for the whole directory, but the other multisig modules and the three forwarder examples do not need it.
 </Callout>
 
 ## Signer
@@ -80,10 +81,14 @@ The sections below name what each module publishes.
 The [Signer API] keeps the registry of who may approve and how many approvals are required.
 It is generic over the signer identity type `T`, which the consuming contract chooses at import time:
 `Bytes<32>` for a commitment such as the hash of a public key,
-`JubjubPoint` for an aggregated key,
-or `Either<ZswapCoinPublicKey, ContractAddress>` for a caller identity.
+or `JubjubPoint` for an aggregated key.
 The module never resolves who the caller is.
-The contract passes an identity in, and Signer checks it against the registry.
+The contract authenticates the caller and passes the validated identity in, and Signer checks it against the registry.
+
+<Callout type='warn'>
+  Do not register `ZswapCoinPublicKey` values and check them with `ownPublicKey()`.
+  The prover supplies that value, and `_signers` is public, so anyone can present a registered key.
+</Callout>
 
 ```typescript
 import "./node_modules/@openzeppelin/compact-contracts/multisig/Signer"<Bytes<32>>
@@ -237,6 +242,7 @@ and convert them at execution time with [toShieldedRecipient] (accepts `Shielded
 or [toUnshieldedRecipient] (accepts `UnshieldedUser` and `Contract`).
 Because `Contract` is accepted by both, the tag alone does not decide the rail;
 a contract composing both treasuries chooses which one a proposal executes on.
+On either rail, a send to another contract lands only if that contract claims the value in the same transaction.
 
 `expiry` is a deadline in seconds since the Unix epoch, and [_createProposal] rejects one that is not in the future.
 An `Active` proposal is executable while the block time is below it and inert from then on:
@@ -272,9 +278,12 @@ Each treasury exposes an ungated `_deposit` and `_send` pair that the contract g
 They differ in what they keep on the ledger and in who handles the change of a shielded spend.
 
 <Callout type='warn'>
-  A deposit into `ShieldedTreasury` or `UnshieldedTreasury` rewrites the entry `_send` reads for that color,
-  so it invalidates every pending send of the same color, which must then be re-proven.
+  `_deposit` and `_send` of `ShieldedTreasury` and `UnshieldedTreasury` read and rewrite the entry for their color,
+  so they serialize per color: whichever lands first invalidates every other pending deposit or send of that color,
+  which must then be re-proven.
   With an ungated `_deposit`, any depositor can delay authorized sends for as long as they keep depositing.
+  Each such deposit costs at least one unit of the token plus the fee: `ShieldedTreasury` rejects a zero-value coin,
+  and a zero-value `UnshieldedTreasury` deposit invalidates nothing.
   No funds are lost.
 </Callout>
 
@@ -296,12 +305,15 @@ The holdings of this treasury are public.
 `_coins` is exported, so every coin it holds (nonce, color, value, and Merkle index) is readable in plaintext,
 as are the received and sent totals.
 "Shielded" refers to the token rail: individual transfers are shielded, but what the contract holds is not.
-Deposits disclose the incoming coin; sends disclose the color, recipient, and amount.
+Deposits publish the incoming coin through `_coins`.
+Sends publish the color, the amount (the change in `_sent`), and the recipient's address when it is a contract.
+A coin-public-key recipient is not published, but the spent coin is public,
+so a candidate key can be tested against the sent coin's commitment.
 
 <Callout type='warn'>
   `_send` returns a `ShieldedSendResult` whose `sent` and `change` coins are in plaintext.
-  Consume it inside the circuit or drop it; returning it from an entry point, writing it to the ledger,
-  or passing it to another contract publishes the coin details.
+  Returning it from an entry point is safe, because a circuit's return value stays with the caller.
+  Writing it to the ledger publishes both coins, and the compiler does not warn.
   The change coin already belongs to the treasury and is recorded in `_coins`:
   spending it again in the same transaction double-spends the recorded coin.
 </Callout>
@@ -323,7 +335,10 @@ or route it onward to a different recipient in the same transaction with `sendIm
 The only rule is that the change must never be re-spent and still treated as held.
 Writing it to the ledger would publish its nonce, color, and value.
 
-Deposits disclose the incoming coin; sends disclose the spent coin, recipient, and amount.
+Deposits publish the incoming coin's commitment.
+Sends publish the spent coin's nullifier, the commitments of the sent coin and any change,
+and the recipient's address when it is a contract.
+The coin, a coin-public-key recipient, and the amount do not appear in plaintext.
 "No ledger state" is not the same as "unobservable".
 A coin's nullifier is a hash of the coin and the contract's address,
 and `sendShielded` derives the nonces of the sent coin and of the change from a public hash of the spent coin's nonce.
@@ -410,7 +425,8 @@ and a third-party contract would never claim the output.
 
 `initialize` rejects only the all-zero key or address.
 The deployer must set a parent that can actually spend the forwarded coins; forwarding to a key no one controls strands every deposit.
-The shielded forwarder discloses the incoming coin; the unshielded forwarder discloses depositor, recipient, color, and amount.
+The shielded forwarder publishes `_parent` and the commitments of the incoming and forwarded coins;
+the unshielded forwarder publishes depositor, recipient, color, and amount.
 
 [ForwarderShielded _deposit] returns the forwarded coin as a `ShieldedSendResult`.
 The depositor must encrypt the forwarded output to the parent's encryption public key, obtained off-chain.
@@ -434,7 +450,8 @@ to leave dwelling for a future drain or to route onward with `sendImmediateShiel
 
 Knowledge of the preimage is the sole authorization gate.
 Two forwarders bound to the same parent with different operational secrets produce different commitments, so the ledger does not link them.
-Deposits disclose the incoming coin; drains disclose the spent coin and the value.
+Deposits publish the incoming coin's commitment.
+Drains publish the spent coin's nullifier and the commitments of the sent coin and any change.
 
 The commitment hides the parent from the public, not from a depositor.
 A contract-owned coin's nullifier is a hash of the coin and the contract address,
@@ -447,6 +464,9 @@ and test candidate parent keys against the sent coin's commitment: a depositor w
   It is the only drain authorization, with no rotation, revocation, or recovery path:
   every coin accumulated at the contract becomes inaccessible.
   Back it up offline before the first deposit and treat it with the hygiene of a signing key.
+
+  Generate it as 32 bytes from a cryptographically secure random source.
+  Anyone who guesses it and knows the parent key can confirm the parent against `_parentCommitment` and call `_drain`.
 </Callout>
 
 ## Presets
@@ -497,9 +517,10 @@ The digest is the struct
 under the domain `("ShieldedMultiSigV2", "1", instanceSalt)`,
 so a signature binds the full recipient (kind and address), the coin color, and the amount.
 [execute] accepts only a `ShieldedUser` recipient: a coin addressed to a contract would be unclaimable.
-It returns the `ShieldedSendResult` of [ShieldedTreasuryStateless _send], whose warning on returning that result applies here.
+It returns the `ShieldedSendResult` of [ShieldedTreasuryStateless _send] to the caller,
+who keeps `result.change` for the next spend. Never write that result to the ledger.
 
-Each execution publishes which signers approved and what `ShieldedTreasuryStateless` discloses for the spend.
+Each execution publishes which signers approved and what `ShieldedTreasuryStateless` publishes for the spend.
 Keeping coin data off the ledger hides the balance from the public, not from a depositor:
 whoever knows a deposited coin can follow every spend descending from it (see [ShieldedTreasuryStateless](#shieldedtreasurystateless)).
 
@@ -520,8 +541,8 @@ The four digests share the domain `("NativeShieldedTokenIssuer", "1", instanceSa
 * `BurnFromSelf(bytes32 contractAddress,uint256 nonce,uint256 amount,bytes32 coinNonce,uint256 coinValue)`
 
 `BurnFromSelf` binds the coin's nonce and value, so approvals authorize one holding: pick the coin before collecting signatures.
-[mint] and [burn] return the only copy of the new coin or refund; hand it to its owner out of band,
-since a contract-initiated mint creates no ciphertext a wallet can find by scanning.
+[mint] and [burn] return the new coin or refund, which may be the only copy: the owner's wallet finds it by scanning
+only when the DApp could resolve the owner's encryption key at proving time. Otherwise hand it over out of band.
 [mintToSelf] and a partial [burnFromSelf] return the contract's new holding, which the operator must persist
 together with its `mt_index` from the indexer.
 

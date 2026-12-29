@@ -127,7 +127,7 @@ import "./node_modules/@openzeppelin/compact-contracts/token/ConfidentialFungibl
   Per-(owner, spender) escrow-spend counter, folded into the randomness
   `_spendEscrow` derives so repeat spends by one spender against one owner
   never share a one-time pad. It restarts for each pair, which is why both
-  counterparties are bound in too; see `SpendRandomnessPreimage`.
+  counterparties are bound in too.
 
   Kept out of `EscrowEntry`: [approve](#ConfidentialFungibleToken-approve) replaces that entry wholesale, so a
   counter living there would restart on every re-approve.
@@ -153,7 +153,7 @@ import "./node_modules/@openzeppelin/compact-contracts/token/ConfidentialFungibl
   `Counter` is chosen for no-reset monotonicity, not commutativity. Its
   `increment` emits no pinned read, but `_credit` reads the value back to
   derive the nonce, and that read pins the recipient's key. Credits to one
-  recipient still serialize; see the Concurrency note above.
+  recipient still serialize; see [Known limitations](../confidential-fungible-token#known-limitations).
 </APIItemCompact>
 
 #### _isInitialized [toc] [#ConfidentialFungibleToken-_isInitialized]
@@ -233,10 +233,15 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   kind="witness"
   id="ConfidentialFungibleToken-wit_PlaintextBalance"
 >
-  Returns the wallet's cached plaintext for the given
-  ciphertext. Called whenever the circuit needs to verify a ciphertext's
-  plaintext value (sender's main balance, escrow ciphertext during spend,
-  prior escrow during refund, etc.).
+  Returns the wallet's cached plaintext for the given ciphertext. Called for:
+
+  * The caller's spendable balance on a debit ([transfer](#ConfidentialFungibleToken-transfer), [_move](#ConfidentialFungibleToken-_move), [_burn](#ConfidentialFungibleToken-_burn)).
+  * The caller's spendable balance after the prior-escrow refund in [approve](#ConfidentialFungibleToken-approve).
+  * The spender's escrow copy in [transferFrom](#ConfidentialFungibleToken-transferFrom) and [_burnFrom](#ConfidentialFungibleToken-_burnFrom).
+
+  The refund itself asks for no plaintext. On a re-approve the queried ciphertext is
+  `ElGamal_add(balance, entry.ownerCt)`, which never appears on the ledger, so the wallet
+  computes it beforehand and caches `balance + remaining` under it.
 
   The ciphertext is passed explicitly so the wallet can route to the right
   cached plaintext by ciphertext identity. This avoids call-order
@@ -257,8 +262,8 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   Returns a single 32-byte seed from which all per-operation
   randomness (and each memo's ephemeral) is derived in-circuit.
 
-  Seed freshness is load-bearing for confidentiality on EVERY path (see the
-  module header). The derivation is deterministic and public, so an observer
+  Seed freshness is load-bearing for confidentiality on EVERY path (see
+  [What the user holds privately](../confidential-fungible-token#what-the-user-holds-privately)). The derivation is deterministic and public, so an observer
   who knows the seed can strip a memo's mask and read the delivered amount, and
   recover balance/escrow amounts from the public ciphertexts. Seed REUSE leaks
   plaintext differences and the circuit does NOT prevent it on most paths.
@@ -283,13 +288,6 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   wallet-side discrete-log recovery tractable; with the ECDH memo delivering
   values directly (see `crypto/EcdhMask`), that constraint is gone. Values stay
   well under the Jubjub scalar-field order, so homomorphic sums do not wrap.
-
-  <Callout type='info'>
-    This equals the argument type's own maximum, so the per-op check is
-    redundant today. KEEP IT: it compares against a hard constant rather than
-    the argument type, so it still catches a later widening of the transfer
-    type — which is what the balance-claim width is sized against.
-  </Callout>
 </APIItemCompact>
 
 #### initialize [toc] [#ConfidentialFungibleToken-initialize]
@@ -339,8 +337,8 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 >
   Returns `account`'s PENDING balance ciphertext (incoming credits
   not yet swept into spendable), or Enc(0) if unregistered. The spendable
-  balance is [balanceOf](#ConfidentialFungibleToken-balanceOf); a wallet's total is the sum of the two. See the
-  dual-balance note on the ledger declarations.
+  balance is [balanceOf](#ConfidentialFungibleToken-balanceOf); a wallet's total is the sum of the two. See
+  [Sweeping pending into spendable](../confidential-fungible-token#sweeping-pending-into-spendable).
 
   Requirements:
 
@@ -412,7 +410,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   <Callout type='info'>
     Returns the caller's `accountId`. A composing contract can gate on
     the returned value (e.g. assert it is KYC-approved) to restrict who may
-    register. See the module header note on caller-identity gating.
+    register. See [Gating on the caller](../confidential-fungible-token#gating-on-the-caller).
   </Callout>
 
   Requirements:
@@ -486,7 +484,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   * Contract is initialized.
   * `value` is within [MAX_TRANSFER_VALUE](#ConfidentialFungibleToken-MAX_TRANSFER_VALUE).
   * The caller is registered with a balance of at least `value`.
-  * `to` is registered and is not the caller (no self-transfer).
+  * `to` is registered, is not the zero account, and is not the caller (no self-transfer).
 </APIItemCompact>
 
 #### _move [toc] [#ConfidentialFungibleToken-_move]
@@ -506,7 +504,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
 
   <Callout type='info'>
     Like [transfer](#ConfidentialFungibleToken-transfer), the credit lands in the recipient's pending pool
-    (see the dual-balance note); the caller sweeps their own incoming value.
+    (see [_pending](#ConfidentialFungibleToken-_pending)); the caller sweeps their own incoming value.
   </Callout>
 
   Self-move (`to` == caller) is PERMITTED here, unlike [transfer](#ConfidentialFungibleToken-transfer), which
@@ -522,8 +520,9 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   Requirements:
 
   * Contract is initialized.
+  * `value` is within [MAX_TRANSFER_VALUE](#ConfidentialFungibleToken-MAX_TRANSFER_VALUE).
   * The caller is registered with a spendable balance of at least `value`.
-  * `to` is registered.
+  * `to` is registered and is not the zero account.
 </APIItemCompact>
 
 #### sweep [toc] [#ConfidentialFungibleToken-sweep]
@@ -535,7 +534,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   modulePrefix="ConfidentialFungibleToken"
 >
   Sweeps the caller's incoming `pending` pool into their
-  `spendable` balance. Credits land in `pending` (see the dual-balance note);
+  `spendable` balance. Credits land in `pending` (see [_pending](#ConfidentialFungibleToken-_pending));
   this [sweep](#ConfidentialFungibleToken-sweep) is the ONLY path from pending into spendable, and only the owner
   can invoke it (the caller proves BOTH witness secrets: the account secret
   identifies the account, the encryption secret proves the caller can read it).
@@ -592,7 +591,7 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   allowance (= `value` here, refreshed to the reduced remaining on every
   spend). This is what lets the owner prove the post-refund balance on a later
   re-approve or revoke after a partial spend; without it a partial spend would
-  strand the escrow. See the `EscrowEntry` field doc.
+  strand the escrow.
 
   Requirements:
 
@@ -653,7 +652,8 @@ The TypeScript witnesses in the repository are test-only and are not published; 
   <Callout type='warn'>
     Clearing memos is destructive and can permanently lock funds. The
     on-chain balance ciphertext is not directly decryptable (discrete-log
-    bound), so a wallet reconstructs its balance by replaying memos. Clearing
+    bound), so a wallet learns each credit from its memo. Replaying memos rebuilds
+    the balance only for an account that has never been debited. Clearing
     them without a durable off-chain record of the balance loses the ability to
     recover it; and because spending requires proving the balance plaintext, the
     funds become unspendable, not merely undisplayable. Clear only memos already

@@ -103,8 +103,8 @@ Ownership can only be transferred to `Bytes<32>` account identifiers through the
 ([transferOwnership] and [_transferOwnership]).
 
 In other words, ownership transfers to contract addresses are disallowed through these circuits.
-This is because Compact currently does not support contract-to-contract calls, which means if a contract is granted ownership,
-the owner contract cannot directly call the protected circuit.
+This is because the module does not support contract-to-contract calls yet: a contract that is granted ownership
+cannot call the protected circuit as the owner.
 
 ### Unsafe Circuits
 
@@ -112,8 +112,8 @@ This module offers circuits that allow ownership to be granted to contract addre
 ([_unsafeTransferOwnership] and [_unsafeUncheckedTransferOwnership]).
 
 Note that the circuit names are very explicit ("unsafe").
-Until contract-to-contract calls are supported,
-there is no direct way for a contract to call circuits of other contracts or transfer ownership back to a user.
+Until the module supports contract-to-contract calls,
+an owner contract cannot use the protected circuits or transfer ownership back to a user.
 
 <Callout type='warn'>
   The unsafe circuits are planned to become deprecated once contract-to-contract calls become available.
@@ -321,9 +321,11 @@ However, it requires secure backup of both the public key and the nonce.
 
 Deriving the nonce deterministically enables recovery through derivation schemes. Some examples:
 
-* `H(passphrase + context)` — recoverable from passphrase only, but passphrase becomes critical single point of failure.
-* `H(publicKey + userPassphrase + context)` — requires both public key and passphrase.
-* `H(signature + context) where signature = sign(context)` — leverages wallet without exposing private key.
+* `H(passphrase + context)`: recoverable from the passphrase alone, which makes the passphrase the owner credential.
+  It needs the entropy of a random 32-byte value. A passphrase that a person can memorize can be guessed offline
+  against the public `_ownerCommitment`, `_instanceSalt`, and `_counter`.
+* `H(publicKey + userPassphrase + context)`: the public key is not secret, so this is only as strong as the passphrase.
+* `H(signature + context) where signature = sign(context)`: leverages the wallet without exposing private key.
 
 <Callout type="warn">
   When using signature-based nonce derivation,
@@ -338,8 +340,8 @@ Deriving the nonce deterministically enables recovery through derivation schemes
 * Trade-off: more context is more unique but harder to recreate.
 
 <Callout type="warn">
-  Approaches that avoid private key exposure (public key + passphrase, signature-based)
-  are generally recommended for operational security.
+  Prefer signature-based derivation. It keeps the private key in the wallet and yields a high-entropy nonce.
+  A passphrase-based nonce is only as strong as the passphrase.
 </Callout>
 
 **Security Considerations**
@@ -382,7 +384,7 @@ export circuit owner(): Bytes<32> {
 }
 
 export circuit transferOwnership(newOwnerId: Bytes<32>): [] {
-  return ZOwnablePK_transferOwnership(disclose(newOwnerId));
+  return ZOwnablePK_transferOwnership(newOwnerId);
 }
 
 export circuit renounceOwnership(): [] {
